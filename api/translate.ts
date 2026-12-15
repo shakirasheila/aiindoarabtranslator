@@ -11,6 +11,14 @@ interface TranslateRequestBody {
 const clientCache = new Map<string, GoogleGenAI>();
 let nextKeyIndex = 0;
 
+function normalizePhone(raw: string): string {
+  const digits = raw.replace(/\D/g, "");
+  if (!digits) return "";
+  if (digits.startsWith("0")) return "62" + digits.slice(1);
+  if (digits.startsWith("8")) return "62" + digits;
+  return digits;
+}
+
 function getApiKeys(): string[] {
   const keys: string[] = [];
   const seen = new Set<string>();
@@ -218,6 +226,41 @@ async function forceTranslateText(
 export default async function handler(req: any, res: any) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
+  }
+
+  // Verifikasi nomor HP pembeli di whitelist Supabase
+  const supabaseUrl = process.env.SUPABASE_URL;
+  const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const userPhone = normalizePhone(String(req.headers["x-user-phone"] || ""));
+
+  if (supabaseUrl && supabaseKey) {
+    if (!userPhone) {
+      return res.status(401).json({
+        error: "Sesi login tidak valid. Silakan login ulang dengan nomor HP terdaftar.",
+      });
+    }
+
+    try {
+      const check = await fetch(
+        `${supabaseUrl}/rest/v1/allowed_phones?phone=eq.${encodeURIComponent(userPhone)}&select=phone`,
+        {
+          headers: {
+            apikey: supabaseKey,
+            Authorization: `Bearer ${supabaseKey}`,
+          },
+        },
+      );
+      const rows = check.ok ? await check.json() : [];
+      if (!Array.isArray(rows) || rows.length === 0) {
+        return res.status(403).json({
+          error: "Akses ditolak. Nomor HP Anda tidak terdaftar.",
+        });
+      }
+    } catch {
+      return res.status(500).json({
+        error: "Gagal memverifikasi izin akses ke database.",
+      });
+    }
   }
 
   if (getApiKeys().length === 0) {
