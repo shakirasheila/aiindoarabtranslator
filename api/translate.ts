@@ -1,4 +1,4 @@
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+import { GoogleGenAI } from "@google/genai";
 
 type TranslationDirection = "id-to-ar" | "ar-to-id";
 
@@ -9,6 +9,10 @@ interface TranslateRequestBody {
 }
 
 const clientCache = new Map<string, GoogleGenAI>();
+// Cache verifikasi nomor HP di memori server selama 15 menit agar tidak bolak-balik ke Supabase
+const verifiedPhoneCache = new Map<string, number>();
+const PHONE_CACHE_TTL_MS = 15 * 60 * 1000;
+
 let nextKeyIndex = 0;
 
 function normalizePhone(raw: string): string {
@@ -57,7 +61,7 @@ function isRetryableKeyError(err: unknown): boolean {
       ? Number((err as { status?: unknown }).status)
       : NaN;
 
-  if (status === 429 || status === 401 || status === 403 || status === 503) {
+  if (status === 429 || status === 401 || status === 403 || status === 503 || status === 504) {
     return true;
   }
 
@@ -65,6 +69,10 @@ function isRetryableKeyError(err: unknown): boolean {
   const lower = raw.toLowerCase();
   return (
     lower.includes("429") ||
+    lower.includes("503") ||
+    lower.includes("504") ||
+    lower.includes("timeout") ||
+    lower.includes("aborted") ||
     lower.includes("resource_exhausted") ||
     lower.includes("quota") ||
     lower.includes("rate limit") ||
@@ -78,7 +86,7 @@ function isRetryableKeyError(err: unknown): boolean {
 }
 
 async function withRotatedGeminiClient<T>(
-  operation: (ai: GoogleGenAI) => Promise<T>,
+  operation: (ai: GoogleGenAI, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
   const keys = getApiKeys();
   if (keys.length === 0) {
@@ -93,9 +101,11 @@ async function withRotatedGeminiClient<T>(
   for (let attempt = 0; attempt < keys.length; attempt++) {
     const keyIdx = (startIndex + attempt) % keys.length;
     const client = getGeminiClient(keys[keyIdx]);
+    // Batasi maksimal 9 detik per API key agar tidak menggantung sampai 1 menit
+    const signal = AbortSignal.timeout(9000);
 
     try {
-      return await operation(client);
+      return await operation(client, signal);
     } catch (err) {
       lastError = err;
       const canRetry = attempt < keys.length - 1 && isRetryableKeyError(err);
@@ -155,6 +165,12 @@ function classifyGeminiError(err: unknown): { status: number; message: string } 
       message: "GEMINI_API_KEYS belum terbaca di server Vercel.",
     };
   }
+  if (lower.includes("timeout") || lower.includes("aborted")) {
+    return {
+      status: 504,
+      message: "Server AI merespons terlalu lambat. Silakan ketuk ulang untuk mencoba lagi.",
+    };
+  }
   if (
     lower.includes("api_key_invalid") ||
     lower.includes("permission_denied") ||
@@ -198,6 +214,8 @@ function isWrongOutputScript(
   return latinChars > arabicChars;
 }
 
+const FAST_MODEL = "gemini-2.5-flash";
+
 async function forceTranslateText(
   text: string,
   direction: TranslationDirection,
@@ -207,15 +225,16 @@ async function forceTranslateText(
       ? `Terjemahkan teks Bahasa Arab (Fushah/Amiyah) berikut ke dalam Bahasa Indonesia yang natural dan sopan. Balas HANYA dengan hasil terjemahan Bahasa Indonesia (tanpa huruf Arab): ${text}`
       : `Terjemahkan teks Bahasa Indonesia berikut ke dalam Bahasa Arab yang sopan dan natural untuk percakapan di Arab Saudi. Balas HANYA dengan teks aksara Arab: ${text}`;
 
-  const retry = await withRotatedGeminiClient((ai) =>
+  const retry = await withRotatedGeminiClient((ai, signal) =>
     ai.models.generateContent({
-      model: "gemini-3.5-flash-lite",
+      model: FAST_MODEL,
       contents: prompt,
       config: {
         systemInstruction: SYSTEM_INSTRUCTIONS[direction],
         thinkingConfig: {
-          thinkingLevel: ThinkingLevel.MINIMAL,
+          thinkingBudget: 0,
         },
+        abortSignal: signal,
       },
     }),
   );
@@ -224,11 +243,13 @@ async function forceTranslateText(
 }
 
 export default async function handler(req: any, res: any) {
+  const t0 = Date.now();
+
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  // Verifikasi nomor HP pembeli di whitelist Supabase
+  // Verifikasi nomor HP pembeli di whitelist Supabase (dengan cache 15 menit)
   const supabaseUrl = process.env.SUPABASE_URL;
   const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const userPhone = normalizePhone(String(req.headers["x-user-phone"] || ""));
@@ -240,28 +261,37 @@ export default async function handler(req: any, res: any) {
       });
     }
 
-    try {
-      const check = await fetch(
-        `${supabaseUrl}/rest/v1/allowed_phones?phone=eq.${encodeURIComponent(userPhone)}&select=phone`,
-        {
-          headers: {
-            apikey: supabaseKey,
-            Authorization: `Bearer ${supabaseKey}`,
+    const cachedUntil = verifiedPhoneCache.get(userPhone);
+    const isCacheValid = cachedUntil !== undefined && Date.now() < cachedUntil;
+
+    if (!isCacheValid) {
+      try {
+        const check = await fetch(
+          `${supabaseUrl}/rest/v1/allowed_phones?phone=eq.${encodeURIComponent(userPhone)}&select=phone`,
+          {
+            headers: {
+              apikey: supabaseKey,
+              Authorization: `Bearer ${supabaseKey}`,
+            },
+            signal: AbortSignal.timeout(4000),
           },
-        },
-      );
-      const rows = check.ok ? await check.json() : [];
-      if (!Array.isArray(rows) || rows.length === 0) {
-        return res.status(403).json({
-          error: "Akses ditolak. Nomor HP Anda tidak terdaftar.",
+        );
+        const rows = check.ok ? await check.json() : [];
+        if (!Array.isArray(rows) || rows.length === 0) {
+          return res.status(403).json({
+            error: "Akses ditolak. Nomor HP Anda tidak terdaftar.",
+          });
+        }
+        verifiedPhoneCache.set(userPhone, Date.now() + PHONE_CACHE_TTL_MS);
+      } catch {
+        return res.status(500).json({
+          error: "Gagal memverifikasi izin akses ke database.",
         });
       }
-    } catch {
-      return res.status(500).json({
-        error: "Gagal memverifikasi izin akses ke database.",
-      });
     }
   }
+
+  const tAuth = Date.now() - t0;
 
   if (getApiKeys().length === 0) {
     return res.status(500).json({
@@ -289,9 +319,10 @@ export default async function handler(req: any, res: any) {
       : "Audio ini berisi ucapan Bahasa Arab (Fushah atau dialek Amiyah Saudi/Hijazi/Teluk/Mesir/Syam). Terjemahkan maknanya langsung ke Bahasa Indonesia (aksara Latin saja, JANGAN tulis huruf Arab atau mengulang ucapan Arabnya).";
 
   try {
-    const response = await withRotatedGeminiClient((ai) =>
+    const tGeminiStart = Date.now();
+    const response = await withRotatedGeminiClient((ai, signal) =>
       ai.models.generateContent({
-        model: "gemini-3.5-flash-lite",
+        model: FAST_MODEL,
         contents: [
           {
             inlineData: {
@@ -306,14 +337,16 @@ export default async function handler(req: any, res: any) {
         config: {
           systemInstruction: SYSTEM_INSTRUCTIONS[direction],
           thinkingConfig: {
-            thinkingLevel: ThinkingLevel.MINIMAL,
+            thinkingBudget: 0,
           },
+          abortSignal: signal,
         },
       }),
     );
 
     const rawText = (response.text ?? "").trim();
     if (!rawText || rawText.includes(SILENCE_MARKER)) {
+      res.setHeader("X-Timing-Ms", `auth=${tAuth}, gemini=${Date.now() - tGeminiStart}`);
       return res.status(200).json({ empty: true, direction, translation: "" });
     }
 
@@ -326,6 +359,7 @@ export default async function handler(req: any, res: any) {
       }
     }
 
+    res.setHeader("X-Timing-Ms", `auth=${tAuth}, gemini=${Date.now() - tGeminiStart}`);
     return res.status(200).json({
       empty: translation.length === 0,
       direction,
