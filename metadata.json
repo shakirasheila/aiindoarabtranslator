@@ -1,0 +1,6 @@
+{
+  "name": "Tarjamah — Translator Suara Indonesia ↔ Arab",
+  "description": "Aplikasi translator suara dua arah Bahasa Indonesia dan Bahasa Arab secara real-time menggunakan Gemini Live API dengan sistem Push-to-Talk khusus layar smartphone.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

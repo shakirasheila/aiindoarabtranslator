@@ -1,0 +1,406 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { VoiceRecorder } from "../audio/voiceRecorder";
+import {
+  speakTranslation,
+  stopSpeech,
+  unlockSpeechSynthesis,
+} from "../audio/speechTts";
+import type {
+  TranslationDirection,
+  TranslationMessage,
+  TranslatorStatus,
+} from "../types/translator";
+import { useWakeLock } from "./useWakeLock";
+
+const IDLE_BARS = [0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2];
+
+function createMessageId(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `msg-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+export function useVoiceTranslator() {
+  const [status, setStatus] = useState<TranslatorStatus>(() =>
+    typeof navigator !== "undefined" && navigator.onLine === false
+      ? "offline"
+      : "ready",
+  );
+  const [activeDirection, setActiveDirection] =
+    useState<TranslationDirection | null>(null);
+  const [recordingElapsedMs, setRecordingElapsedMs] = useState(0);
+  const [waveBars, setWaveBars] = useState<number[]>(IDLE_BARS);
+  const [messages, setMessages] = useState<TranslationMessage[]>([]);
+  const [playingMessageId, setPlayingMessageId] = useState<string | null>(null);
+  const [errorBanner, setErrorBanner] = useState<string | null>(null);
+  const [hintBanner, setHintBanner] = useState<string | null>(null);
+
+  const { isWakeLockActive, requestWakeLock } = useWakeLock();
+
+  const recorderRef = useRef<VoiceRecorder | null>(null);
+  const activeDirectionRef = useRef<TranslationDirection | null>(null);
+  const isStartingRef = useRef(false);
+  const cancelAfterStartRef = useRef(false);
+  const isBusyTranslatingRef = useRef(false);
+  const recordingStartTsRef = useRef(0);
+  const timerIntervalRef = useRef<number | null>(null);
+  const hintTimeoutRef = useRef<number | null>(null);
+  const isUnmountedRef = useRef(false);
+
+  const getRecorder = useCallback((): VoiceRecorder => {
+    if (!recorderRef.current) {
+      recorderRef.current = new VoiceRecorder();
+    }
+    return recorderRef.current;
+  }, []);
+
+  const showHint = useCallback((text: string) => {
+    setHintBanner(text);
+    if (hintTimeoutRef.current !== null) {
+      window.clearTimeout(hintTimeoutRef.current);
+    }
+    hintTimeoutRef.current = window.setTimeout(() => {
+      setHintBanner(null);
+      hintTimeoutRef.current = null;
+    }, 3000);
+  }, []);
+
+  const stopTimer = useCallback(() => {
+    if (timerIntervalRef.current !== null) {
+      window.clearInterval(timerIntervalRef.current);
+      timerIntervalRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    isUnmountedRef.current = false;
+    void requestWakeLock();
+
+    const handleOnline = () => {
+      setErrorBanner(null);
+      setStatus((curr) => (curr === "offline" ? "ready" : curr));
+    };
+    const handleOffline = () => {
+      setStatus("offline");
+      setErrorBanner("Koneksi internet terputus. Pastikan sinyal seluler/Wi-Fi aktif.");
+    };
+
+    window.addEventListener("online", handleOnline);
+    window.addEventListener("offline", handleOffline);
+
+    return () => {
+      isUnmountedRef.current = true;
+      window.removeEventListener("online", handleOnline);
+      window.removeEventListener("offline", handleOffline);
+      stopTimer();
+      if (hintTimeoutRef.current !== null) {
+        window.clearTimeout(hintTimeoutRef.current);
+      }
+      stopSpeech();
+      recorderRef.current?.dispose();
+      recorderRef.current = null;
+    };
+  }, [requestWakeLock, stopTimer]);
+
+  const speakMessageNow = useCallback(
+    (messageId: string, text: string, direction: TranslationDirection) => {
+      const lang = direction === "id-to-ar" ? "ar-SA" : "id-ID";
+      speakTranslation(text, lang, {
+        onStart: () => {
+          if (isUnmountedRef.current) return;
+          setPlayingMessageId(messageId);
+          setStatus((curr) =>
+            curr === "recording" || curr === "translating" ? curr : "speaking",
+          );
+        },
+        onEnd: () => {
+          if (isUnmountedRef.current) return;
+          setPlayingMessageId((curr) => (curr === messageId ? null : curr));
+          setStatus((curr) => (curr === "speaking" ? "ready" : curr));
+        },
+      });
+    },
+    [],
+  );
+
+  const sendAudioForTranslation = useCallback(
+    async (
+      direction: TranslationDirection,
+      base64: string,
+      mimeType: string,
+      durationMs: number,
+    ) => {
+      const msgId = createMessageId();
+      const durationSec = Math.max(1, Math.round(durationMs / 1000));
+
+      isBusyTranslatingRef.current = true;
+      setStatus("translating");
+      setErrorBanner(null);
+
+      setMessages((prev) => [
+        ...prev,
+        {
+          id: msgId,
+          direction,
+          translatedText: "",
+          timestamp: Date.now(),
+          durationSec,
+          status: "translating",
+        },
+      ]);
+
+      try {
+        const res = await fetch("/api/translate", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            audioBase64: base64,
+            mimeType,
+            direction,
+          }),
+        });
+
+        const payload = (await res.json()) as {
+          translation?: string;
+          empty?: boolean;
+          error?: string;
+        };
+
+        if (isUnmountedRef.current) return;
+
+        if (!res.ok) {
+          throw new Error(
+            payload.error || "Gagal memproses terjemahan dari server.",
+          );
+        }
+
+        const translated = (payload.translation ?? "").trim();
+
+        if (payload.empty || !translated) {
+          setMessages((prev) => prev.filter((m) => m.id !== msgId));
+          setStatus("ready");
+          showHint("Suara tidak terdengar jelas. Dekatkan HP lalu coba rekam lagi.");
+          return;
+        }
+
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === msgId
+              ? { ...m, translatedText: translated, status: "done" }
+              : m,
+          ),
+        );
+
+        setStatus("ready");
+        speakMessageNow(msgId, translated, direction);
+      } catch (err) {
+        if (isUnmountedRef.current) return;
+        const errMsg =
+          err instanceof Error
+            ? err.message
+            : "Gagal menerjemahkan suara. Periksa koneksi internet Anda.";
+        setMessages((prev) => prev.filter((m) => m.id !== msgId));
+        setErrorBanner(errMsg);
+        setStatus(navigator.onLine === false ? "offline" : "error");
+      } finally {
+        isBusyTranslatingRef.current = false;
+      }
+    },
+    [showHint, speakMessageNow],
+  );
+
+  const startRecording = useCallback(
+    async (direction: TranslationDirection) => {
+      if (
+        isBusyTranslatingRef.current ||
+        activeDirectionRef.current !== null ||
+        isStartingRef.current
+      ) {
+        return;
+      }
+
+      if (navigator.onLine === false) {
+        setStatus("offline");
+        setErrorBanner("Tidak ada koneksi internet. Periksa jaringan HP Anda.");
+        return;
+      }
+
+      stopSpeech();
+      setPlayingMessageId(null);
+      setErrorBanner(null);
+      setHintBanner(null);
+
+      activeDirectionRef.current = direction;
+      isStartingRef.current = true;
+      cancelAfterStartRef.current = false;
+      setActiveDirection(direction);
+      setStatus("recording");
+      setRecordingElapsedMs(0);
+      setWaveBars(IDLE_BARS);
+
+      try {
+        const recorder = getRecorder();
+        await recorder.start((bars) => {
+          if (!isUnmountedRef.current) {
+            setWaveBars(bars);
+          }
+        });
+
+        isStartingRef.current = false;
+
+        if (cancelAfterStartRef.current || activeDirectionRef.current !== direction) {
+          cancelAfterStartRef.current = false;
+          activeDirectionRef.current = null;
+          setActiveDirection(null);
+          setWaveBars(IDLE_BARS);
+          recorder.cancel();
+          setStatus("ready");
+          return;
+        }
+
+        recordingStartTsRef.current = Date.now();
+        stopTimer();
+        timerIntervalRef.current = window.setInterval(() => {
+          if (!isUnmountedRef.current) {
+            setRecordingElapsedMs(Date.now() - recordingStartTsRef.current);
+          }
+        }, 100);
+      } catch (err) {
+        isStartingRef.current = false;
+        cancelAfterStartRef.current = false;
+        activeDirectionRef.current = null;
+        setActiveDirection(null);
+        setWaveBars(IDLE_BARS);
+        stopTimer();
+        setStatus("ready");
+
+        const isDenied =
+          err instanceof Error &&
+          (err.name === "NotAllowedError" || err.name === "PermissionDeniedError");
+        setErrorBanner(
+          isDenied
+            ? "Izin mikrofon ditolak. Aktifkan izin mikrofon di pengaturan browser HP Anda."
+            : err instanceof Error
+              ? err.message
+              : "Gagal mengakses mikrofon.",
+        );
+      }
+    },
+    [getRecorder, stopTimer],
+  );
+
+  const stopAndTranslate = useCallback(
+    async (direction: TranslationDirection) => {
+      if (activeDirectionRef.current !== direction) return;
+
+      if (isStartingRef.current) {
+        cancelAfterStartRef.current = true;
+        return;
+      }
+
+      stopTimer();
+      const recorder = getRecorder();
+      activeDirectionRef.current = null;
+      setActiveDirection(null);
+      setRecordingElapsedMs(0);
+      setWaveBars(IDLE_BARS);
+
+      const recorded = await recorder.stop();
+      if (isUnmountedRef.current) return;
+
+      if (!recorded || recorded.durationMs < 280) {
+        setStatus(navigator.onLine === false ? "offline" : "ready");
+        showHint("Rekaman terlalu singkat. Ketuk Mulai, ucapkan kalimat, lalu ketuk Selesai.");
+        return;
+      }
+
+      await sendAudioForTranslation(
+        direction,
+        recorded.base64,
+        recorded.mimeType,
+        recorded.durationMs,
+      );
+    },
+    [getRecorder, sendAudioForTranslation, showHint, stopTimer],
+  );
+
+  const toggleDirection = useCallback(
+    (direction: TranslationDirection) => {
+      // Synchronously unlock Safari iOS speechSynthesis & acquire Screen Wake Lock on user tap
+      unlockSpeechSynthesis();
+      void requestWakeLock();
+
+      if (activeDirectionRef.current === direction) {
+        void stopAndTranslate(direction);
+      } else if (activeDirectionRef.current === null) {
+        void startRecording(direction);
+      }
+    },
+    [requestWakeLock, startRecording, stopAndTranslate],
+  );
+
+  const cancelRecording = useCallback(() => {
+    stopTimer();
+    cancelAfterStartRef.current = isStartingRef.current;
+    isStartingRef.current = false;
+    activeDirectionRef.current = null;
+    setActiveDirection(null);
+    setRecordingElapsedMs(0);
+    setWaveBars(IDLE_BARS);
+    getRecorder().cancel();
+    setStatus(navigator.onLine === false ? "offline" : "ready");
+    showHint("Rekaman dibatalkan.");
+  }, [getRecorder, showHint, stopTimer]);
+
+  const replayMessage = useCallback(
+    (messageId: string) => {
+      unlockSpeechSynthesis();
+      void requestWakeLock();
+
+      if (playingMessageId === messageId) {
+        stopSpeech();
+        setPlayingMessageId(null);
+        setStatus((curr) => (curr === "speaking" ? "ready" : curr));
+        return;
+      }
+
+      const target = messages.find((m) => m.id === messageId);
+      if (!target || !target.translatedText.trim()) return;
+
+      speakMessageNow(target.id, target.translatedText, target.direction);
+    },
+    [messages, playingMessageId, requestWakeLock, speakMessageNow],
+  );
+
+  const clearHistory = useCallback(() => {
+    stopSpeech();
+    setPlayingMessageId(null);
+    setMessages([]);
+    if (status === "speaking" || status === "error") {
+      setStatus("ready");
+    }
+  }, [status]);
+
+  return {
+    status,
+    activeDirection,
+    recordingElapsedMs,
+    waveBars,
+    messages,
+    playingMessageId,
+    errorBanner,
+    hintBanner,
+    isWakeLockActive,
+    toggleDirection,
+    cancelRecording,
+    replayMessage,
+    clearHistory,
+    dismissError: () => {
+      setErrorBanner(null);
+      if (status === "error") {
+        setStatus("ready");
+      }
+    },
+  };
+}
