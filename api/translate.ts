@@ -1,4 +1,4 @@
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+import { GoogleGenAI } from "@google/genai";
 
 type TranslationDirection = "id-to-ar" | "ar-to-id";
 
@@ -144,8 +144,7 @@ function classifyGeminiError(err: unknown): { status: number; message: string } 
   if (raw === "NO_GEMINI_API_KEY") {
     return {
       status: 500,
-      message:
-        "GEMINI_API_KEYS belum dikonfigurasi di Vercel Environment Variables.",
+      message: "GEMINI_API_KEYS belum terbaca di server Vercel.",
     };
   }
   if (
@@ -157,20 +156,18 @@ function classifyGeminiError(err: unknown): { status: number; message: string } 
   ) {
     return {
       status: 403,
-      message:
-        "Semua kunci API Gemini tidak valid atau belum aktif. Periksa pengaturan Environment Variables di Vercel.",
+      message: `API Key ditolak oleh Google: ${raw}`,
     };
   }
   if (lower.includes("resource_exhausted") || lower.includes("429") || lower.includes("quota")) {
     return {
       status: 429,
-      message:
-        "Seluruh kuota API Gemini sementara tercapai. Tunggu beberapa detik lalu coba lagi.",
+      message: "Kuota API Gemini sedang penuh. Tunggu beberapa detik lalu coba lagi.",
     };
   }
   return {
     status: 500,
-    message: "Gagal menerjemahkan audio. Periksa koneksi internet Anda lalu coba lagi.",
+    message: `Detail Error Server: ${raw}`,
   };
 }
 
@@ -209,7 +206,7 @@ async function forceTranslateText(
       config: {
         systemInstruction: SYSTEM_INSTRUCTIONS[direction],
         thinkingConfig: {
-          thinkingLevel: ThinkingLevel.MINIMAL,
+          thinkingBudget: 0,
         },
       },
     }),
@@ -225,7 +222,7 @@ export default async function handler(req: any, res: any) {
 
   if (getApiKeys().length === 0) {
     return res.status(500).json({
-      error: "GEMINI_API_KEYS belum dikonfigurasi pada server Vercel.",
+      error: "GEMINI_API_KEYS belum terbaca pada server Vercel.",
     });
   }
 
@@ -266,7 +263,7 @@ export default async function handler(req: any, res: any) {
         config: {
           systemInstruction: SYSTEM_INSTRUCTIONS[direction],
           thinkingConfig: {
-            thinkingLevel: ThinkingLevel.MINIMAL,
+            thinkingBudget: 0,
           },
         },
       }),
