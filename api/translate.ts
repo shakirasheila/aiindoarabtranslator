@@ -1,4 +1,4 @@
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
 type TranslationDirection = "id-to-ar" | "ar-to-id";
 
@@ -214,7 +214,7 @@ function isWrongOutputScript(
   return latinChars > arabicChars;
 }
 
-const FAST_MODEL = "gemini-2.5-flash";
+const FAST_MODEL = "gemini-3.5-flash-lite";
 
 async function forceTranslateText(
   text: string,
@@ -232,7 +232,7 @@ async function forceTranslateText(
       config: {
         systemInstruction: SYSTEM_INSTRUCTIONS[direction],
         thinkingConfig: {
-          thinkingBudget: 0,
+          thinkingLevel: ThinkingLevel.MINIMAL,
         },
         abortSignal: signal,
       },
@@ -337,7 +337,7 @@ export default async function handler(req: any, res: any) {
         config: {
           systemInstruction: SYSTEM_INSTRUCTIONS[direction],
           thinkingConfig: {
-            thinkingBudget: 0,
+            thinkingLevel: ThinkingLevel.MINIMAL,
           },
           abortSignal: signal,
         },
