@@ -13,6 +13,7 @@ import type {
 import { useWakeLock } from "./useWakeLock";
 
 const IDLE_BARS = [0.2, 0.2, 0.2, 0.2, 0.2, 0.2, 0.2];
+const STORAGE_KEY = "tarjamah_buyer_phone";
 
 function createMessageId(): string {
   if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
@@ -151,9 +152,17 @@ export function useVoiceTranslator() {
       ]);
 
       try {
+        const buyerPhone =
+          typeof window !== "undefined"
+            ? localStorage.getItem(STORAGE_KEY) || ""
+            : "";
+
         const res = await fetch("/api/translate", {
           method: "POST",
-          headers: { "Content-Type": "application/json" },
+          headers: {
+            "Content-Type": "application/json",
+            "x-user-phone": buyerPhone,
+          },
           body: JSON.stringify({
             audioBase64: base64,
             mimeType,
@@ -168,6 +177,14 @@ export function useVoiceTranslator() {
         };
 
         if (isUnmountedRef.current) return;
+
+        if (res.status === 401 || res.status === 403) {
+          if (typeof window !== "undefined") {
+            localStorage.removeItem(STORAGE_KEY);
+            window.location.reload();
+          }
+          return;
+        }
 
         if (!res.ok) {
           throw new Error(
