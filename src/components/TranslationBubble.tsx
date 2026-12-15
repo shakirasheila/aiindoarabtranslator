@@ -23,35 +23,41 @@ export function TranslationBubble({
   const isDone = message.status === "done" && message.translatedText.length > 0;
 
   const cardSurface = isIdToAr
-    ? "bg-white border-emerald-200/90"
-    : "bg-[#F2F7FF] border-blue-200/90";
+    ? "bg-white border-emerald-200/90 shadow-[0_3px_12px_rgba(4,108,78,0.06)]"
+    : "bg-gradient-to-br from-[#F0FDF9] to-[#E6F7F2] border-teal-200/90 shadow-[0_3px_12px_rgba(15,118,110,0.06)]";
 
-  const directionColor = isIdToAr ? "text-emerald-700" : "text-blue-700";
+  const directionColor = isIdToAr ? "text-emerald-800" : "text-teal-800";
 
   const speakerButtonClass = isPlaying
     ? isIdToAr
-      ? "bg-emerald-600 text-white"
-      : "bg-blue-600 text-white"
+      ? "bg-[#046C4E] text-white shadow-xs"
+      : "bg-[#0F766E] text-white shadow-xs"
     : isDone
       ? isIdToAr
-        ? "bg-emerald-50 text-emerald-700 hover:bg-emerald-100 active:scale-95"
-        : "bg-blue-100/70 text-blue-700 hover:bg-blue-100 active:scale-95"
+        ? "bg-emerald-50 text-emerald-700 border border-emerald-200/70 hover:bg-emerald-100 active:scale-95"
+        : "bg-white/90 text-teal-700 border border-teal-200/70 hover:bg-teal-100/70 active:scale-95"
       : "bg-slate-100 text-slate-300 cursor-not-allowed";
 
   return (
     <article
-      className={`rounded-2xl border px-4 pt-2.5 pb-4 shadow-[0_1px_2px_rgba(15,23,42,0.04)] ${cardSurface}`}
+      className={`rounded-2xl border px-4 pt-2.5 pb-4 transition-all ${cardSurface}`}
     >
       {/* Top Unboxed Metadata + Instant Browser TTS Replay Button */}
       <div className="flex items-center justify-between gap-2">
         <div className="flex items-center gap-1.5 text-xs min-w-0">
+          <span
+            className={`inline-block w-1.5 h-1.5 rounded-full shrink-0 ${
+              isIdToAr ? "bg-emerald-600" : "bg-teal-600"
+            }`}
+            aria-hidden="true"
+          />
           <span className={`font-semibold whitespace-nowrap ${directionColor}`}>
             {isIdToAr ? "Indonesia → Arab" : "Arab → Indonesia"}
           </span>
           <span className="text-slate-300" aria-hidden="true">
             ·
           </span>
-          <span className="text-slate-400 tabular-nums whitespace-nowrap">
+          <span className="text-slate-500 tabular-nums whitespace-nowrap">
             {message.durationSec} dtk
           </span>
           <span className="text-slate-300" aria-hidden="true">
@@ -59,7 +65,7 @@ export function TranslationBubble({
           </span>
           <time
             dateTime={new Date(message.timestamp).toISOString()}
-            className="text-slate-400 tabular-nums whitespace-nowrap"
+            className="text-slate-500 tabular-nums whitespace-nowrap"
           >
             {formatTime(message.timestamp)}
           </time>
@@ -72,7 +78,7 @@ export function TranslationBubble({
           aria-label={
             isPlaying ? "Hentikan suara terjemahan" : "Putar ulang suara terjemahan"
           }
-          className={`min-h-[44px] min-w-[44px] -mr-1.5 -mt-0.5 rounded-xl flex items-center justify-center transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-slate-500 ${speakerButtonClass}`}
+          className={`min-h-[44px] min-w-[44px] -mr-1.5 -mt-0.5 rounded-xl flex items-center justify-center transition-all duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-emerald-600 ${speakerButtonClass}`}
         >
           {isPlaying ? (
             <div className="flex items-center gap-1.5">
@@ -98,20 +104,20 @@ export function TranslationBubble({
           <p
             className={
               isIdToAr
-                ? "text-[26px] leading-[1.68] font-semibold text-slate-950 break-words"
-                : "text-[22px] leading-[1.45] font-semibold text-slate-950 tracking-[-0.01em] break-words"
+                ? "text-[26px] leading-[1.68] font-semibold text-emerald-950 break-words"
+                : "text-[22px] leading-[1.45] font-semibold text-slate-900 tracking-[-0.01em] break-words"
             }
           >
             {message.translatedText}
           </p>
         ) : (
           <div
-            className={`flex items-center gap-2 py-2 text-slate-500 ${
+            className={`flex items-center gap-2 py-2 text-emerald-800/80 ${
               isIdToAr ? "justify-end" : "justify-start"
             }`}
           >
             <Loader2
-              className="w-4 h-4 animate-spin text-blue-600 shrink-0"
+              className="w-4 h-4 animate-spin text-emerald-600 shrink-0"
               aria-hidden="true"
             />
             <span className="text-sm font-medium">
