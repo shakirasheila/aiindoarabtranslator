@@ -1,11 +1,42 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Mic, Sparkles, Volume2, X } from "lucide-react";
+import { AdminPanel } from "./components/AdminPanel";
 import { HeaderBar } from "./components/HeaderBar";
+import { LoginScreen } from "./components/LoginScreen";
 import { PushToTalkDock } from "./components/PushToTalkDock";
 import { TranslationBubble } from "./components/TranslationBubble";
 import { useVoiceTranslator } from "./hooks/useVoiceTranslator";
 
+const STORAGE_KEY = "tarjamah_buyer_phone";
+
 export default function App() {
+  const isAdminRoute =
+    typeof window !== "undefined" &&
+    new URLSearchParams(window.location.search).get("admin") === "1";
+
+  const [verifiedPhone, setVerifiedPhone] = useState<string | null>(() =>
+    typeof window !== "undefined" ? localStorage.getItem(STORAGE_KEY) : null,
+  );
+
+  if (isAdminRoute) {
+    return <AdminPanel />;
+  }
+
+  if (!verifiedPhone) {
+    return (
+      <LoginScreen
+        onSuccess={(phone) => {
+          localStorage.setItem(STORAGE_KEY, phone);
+          setVerifiedPhone(phone);
+        }}
+      />
+    );
+  }
+
+  return <TranslatorWorkspace />;
+}
+
+function TranslatorWorkspace() {
   const {
     status,
     activeDirection,
