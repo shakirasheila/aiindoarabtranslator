@@ -48,6 +48,15 @@ export function HeaderBar({
           aria-live="polite"
           className="px-2.5 py-1 rounded-full bg-white/95 shadow-xs border border-emerald-100 flex items-center gap-1.5 text-[11.5px] font-semibold whitespace-nowrap"
         >
+          {status === "warming" && (
+            <>
+              <Loader2
+                className="w-3.5 h-3.5 text-amber-500 animate-spin shrink-0"
+                aria-hidden="true"
+              />
+              <span className="text-amber-700">Menyiapkan...</span>
+            </>
+          )}
           {status === "ready" && (
             <>
               <span
