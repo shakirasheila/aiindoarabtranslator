@@ -11,10 +11,9 @@ interface TranslateRequestBody {
 
 const clientCache = new Map<string, GoogleGenAI>();
 const verifiedPhoneCache = new Map<string, number>();
-// Menyimpan key yang sedang bermasalah/limit agar langsung dilewati selama 2 menit
 const keyCooldownUntil = new Map<string, number>();
 
-const PHONE_CACHE_TTL_MS = 15 * 60 * 1000;
+const PHONE_CACHE_TTL_MS = 60 * 60 * 1000;
 const KEY_COOLDOWN_MS = 2 * 60 * 1000;
 
 function normalizePhone(raw: string): string {
@@ -96,7 +95,6 @@ async function withRotatedGeminiClient<T>(
   }
 
   const now = Date.now();
-  // Prioritaskan key yang sedang tidak dalam masa istirahat (cooldown)
   const healthyKeys = allKeys.filter((k) => (keyCooldownUntil.get(k) ?? 0) <= now);
   const orderedKeys =
     healthyKeys.length > 0
@@ -108,13 +106,11 @@ async function withRotatedGeminiClient<T>(
   for (let attempt = 0; attempt < orderedKeys.length; attempt++) {
     const activeKey = orderedKeys[attempt];
     const client = getGeminiClient(activeKey);
-    // Timeout 15 detik agar cukup untuk koneksi + pemrosesan audio tanpa memutus key sehat
     const signal = AbortSignal.timeout(15000);
     const startTs = Date.now();
 
     try {
       const res = await operation(client, signal);
-      // Jika berhasil, pastikan status cooldown bersih
       keyCooldownUntil.delete(activeKey);
       return res;
     } catch (err) {
@@ -122,7 +118,6 @@ async function withRotatedGeminiClient<T>(
       const elapsed = Date.now() - startTs;
       const canRetry = attempt < orderedKeys.length - 1 && isRetryableKeyError(err);
       if (canRetry || elapsed >= 14500) {
-        // Tandai key ini sedang lambat/limit selama 2 menit ke depan
         keyCooldownUntil.set(activeKey, Date.now() + KEY_COOLDOWN_MS);
         continue;
       }
