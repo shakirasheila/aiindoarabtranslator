@@ -105,7 +105,7 @@ async function withRotatedGeminiClient<T>(
   for (let attempt = 0; attempt < orderedKeys.length; attempt++) {
     const activeKey = orderedKeys[attempt];
     const client = getGeminiClient(activeKey);
-    const signal = AbortSignal.timeout(8000);
+    const signal = AbortSignal.timeout(3200);
     const startTs = Date.now();
 
     try {
@@ -116,7 +116,7 @@ async function withRotatedGeminiClient<T>(
       lastError = err;
       const elapsed = Date.now() - startTs;
       const canRetry = attempt < orderedKeys.length - 1 && isRetryableKeyError(err);
-      if (canRetry || elapsed >= 7500) {
+      if (canRetry || elapsed >= 3000) {
         keyCooldownUntil.set(activeKey, Date.now() + KEY_COOLDOWN_MS);
         continue;
       }
