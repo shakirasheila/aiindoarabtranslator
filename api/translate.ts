@@ -87,7 +87,7 @@ function isRetryableKeyError(err: unknown): boolean {
 
 async function withRotatedGeminiClient<T>(
   operation: (ai: GoogleGenAI, signal: AbortSignal) => Promise<T>,
-): Promise<{ result: T; keyIndex: number }> {
+): Promise<T> {
   const keys = getApiKeys();
   if (keys.length === 0) {
     throw new Error("NO_GEMINI_API_KEY");
@@ -101,11 +101,10 @@ async function withRotatedGeminiClient<T>(
   for (let attempt = 0; attempt < keys.length; attempt++) {
     const keyIdx = (startIndex + attempt) % keys.length;
     const client = getGeminiClient(keys[keyIdx]);
-    const signal = AbortSignal.timeout(12000);
+    const signal = AbortSignal.timeout(15000);
 
     try {
-      const result = await operation(client, signal);
-      return { result, keyIndex: keyIdx + 1 };
+      return await operation(client, signal);
     } catch (err) {
       lastError = err;
       const canRetry = attempt < keys.length - 1 && isRetryableKeyError(err);
@@ -225,13 +224,12 @@ async function forceTranslateText(
       ? `Terjemahkan teks Bahasa Arab (Fushah/Amiyah) berikut ke dalam Bahasa Indonesia yang natural dan sopan. Balas HANYA dengan hasil terjemahan Bahasa Indonesia (tanpa huruf Arab): ${text}`
       : `Terjemahkan teks Bahasa Indonesia berikut ke dalam Bahasa Arab yang sopan dan natural untuk percakapan di Arab Saudi. Balas HANYA dengan teks aksara Arab: ${text}`;
 
-  const { result: retry } = await withRotatedGeminiClient((ai, signal) =>
+  const retry = await withRotatedGeminiClient((ai, signal) =>
     ai.models.generateContent({
       model: FAST_MODEL,
       contents: prompt,
       config: {
         systemInstruction: SYSTEM_INSTRUCTIONS[direction],
-        maxOutputTokens: 120,
         thinkingConfig: {
           thinkingLevel: ThinkingLevel.MINIMAL,
         },
@@ -250,13 +248,11 @@ export default async function handler(req: any, res: any) {
 
   const body = (req.body || {}) as TranslateRequestBody;
 
-  // Jalur pemanasan instan (tanpa menunggu Supabase agar indikator Siap cepat muncul)
+  // Jalur pemanasan cepat (0 token Gemini)
   if (body.warmup === true) {
     res.setHeader("Cache-Control", "no-store, max-age=0");
     return res.status(200).json({ ok: true, warmed: "translate" });
   }
-
-  const t0 = Date.now();
 
   // Verifikasi nomor HP pembeli di whitelist Supabase (cache 15 menit)
   const supabaseUrl = process.env.SUPABASE_URL;
@@ -300,8 +296,6 @@ export default async function handler(req: any, res: any) {
     }
   }
 
-  const tAuth = Date.now() - t0;
-
   if (getApiKeys().length === 0) {
     return res.status(500).json({
       error: "GEMINI_API_KEYS belum terbaca pada server Vercel.",
@@ -327,8 +321,7 @@ export default async function handler(req: any, res: any) {
       : "Audio ini berisi ucapan Bahasa Arab (Fushah atau dialek Amiyah Saudi/Hijazi/Teluk/Mesir/Syam). Terjemahkan maknanya langsung ke Bahasa Indonesia (aksara Latin saja, JANGAN tulis huruf Arab atau mengulang ucapan Arabnya).";
 
   try {
-    const tGeminiStart = Date.now();
-    const { result: response, keyIndex } = await withRotatedGeminiClient((ai, signal) =>
+    const response = await withRotatedGeminiClient((ai, signal) =>
       ai.models.generateContent({
         model: FAST_MODEL,
         contents: [
@@ -344,7 +337,6 @@ export default async function handler(req: any, res: any) {
         ],
         config: {
           systemInstruction: SYSTEM_INSTRUCTIONS[direction],
-          maxOutputTokens: 120,
           thinkingConfig: {
             thinkingLevel: ThinkingLevel.MINIMAL,
           },
@@ -355,10 +347,6 @@ export default async function handler(req: any, res: any) {
 
     const rawText = (response.text ?? "").trim();
     if (!rawText || rawText.includes(SILENCE_MARKER)) {
-      res.setHeader(
-        "X-Timing-Ms",
-        `auth=${tAuth}, gemini=${Date.now() - tGeminiStart}, key=${keyIndex}`,
-      );
       return res.status(200).json({ empty: true, direction, translation: "" });
     }
 
@@ -371,10 +359,6 @@ export default async function handler(req: any, res: any) {
       }
     }
 
-    res.setHeader(
-      "X-Timing-Ms",
-      `auth=${tAuth}, gemini=${Date.now() - tGeminiStart}, key=${keyIndex}`,
-    );
     return res.status(200).json({
       empty: translation.length === 0,
       direction,
