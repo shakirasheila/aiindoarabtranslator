@@ -26,7 +26,7 @@ export function useVoiceTranslator() {
   const [status, setStatus] = useState<TranslatorStatus>(() =>
     typeof navigator !== "undefined" && navigator.onLine === false
       ? "offline"
-      : "ready",
+      : "warming",
   );
   const [activeDirection, setActiveDirection] =
     useState<TranslationDirection | null>(null);
@@ -44,6 +44,9 @@ export function useVoiceTranslator() {
   const isStartingRef = useRef(false);
   const cancelAfterStartRef = useRef(false);
   const isBusyTranslatingRef = useRef(false);
+  const isWarmingRef = useRef(
+    typeof navigator === "undefined" || navigator.onLine !== false,
+  );
   const recordingStartTsRef = useRef(0);
   const timerIntervalRef = useRef<number | null>(null);
   const hintTimeoutRef = useRef<number | null>(null);
@@ -74,15 +77,49 @@ export function useVoiceTranslator() {
     }
   }, []);
 
+  const warmUpServer = useCallback(async () => {
+    if (typeof navigator !== "undefined" && navigator.onLine === false) {
+      isWarmingRef.current = false;
+      setStatus("offline");
+      return;
+    }
+
+    isWarmingRef.current = true;
+    setStatus("warming");
+
+    try {
+      await fetch("/api/ping", {
+        method: "GET",
+        cache: "no-store",
+        signal: AbortSignal.timeout(6000),
+      });
+    } catch {
+      // Tetap buka kunci setelah timeout agar pengguna tidak terjebak jika ping lambat
+    } finally {
+      isWarmingRef.current = false;
+      if (!isUnmountedRef.current) {
+        setStatus((curr) =>
+          navigator.onLine === false
+            ? "offline"
+            : curr === "warming"
+              ? "ready"
+              : curr,
+        );
+      }
+    }
+  }, []);
+
   useEffect(() => {
     isUnmountedRef.current = false;
     void requestWakeLock();
+    void warmUpServer();
 
     const handleOnline = () => {
       setErrorBanner(null);
-      setStatus((curr) => (curr === "offline" ? "ready" : curr));
+      void warmUpServer();
     };
     const handleOffline = () => {
+      isWarmingRef.current = false;
       setStatus("offline");
       setErrorBanner("Koneksi internet terputus. Pastikan sinyal seluler/Wi-Fi aktif.");
     };
@@ -102,7 +139,7 @@ export function useVoiceTranslator() {
       recorderRef.current?.dispose();
       recorderRef.current = null;
     };
-  }, [requestWakeLock, stopTimer]);
+  }, [requestWakeLock, stopTimer, warmUpServer]);
 
   const speakMessageNow = useCallback(
     (messageId: string, text: string, direction: TranslationDirection) => {
@@ -230,6 +267,7 @@ export function useVoiceTranslator() {
   const startRecording = useCallback(
     async (direction: TranslationDirection) => {
       if (
+        isWarmingRef.current ||
         isBusyTranslatingRef.current ||
         activeDirectionRef.current !== null ||
         isStartingRef.current
@@ -344,7 +382,8 @@ export function useVoiceTranslator() {
 
   const toggleDirection = useCallback(
     (direction: TranslationDirection) => {
-      // Synchronously unlock Safari iOS speechSynthesis & acquire Screen Wake Lock on user tap
+      if (isWarmingRef.current) return;
+
       unlockSpeechSynthesis();
       void requestWakeLock();
 
