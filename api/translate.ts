@@ -11,7 +11,11 @@ interface TranslateRequestBody {
 
 const clientCache = new Map<string, GoogleGenAI>();
 const verifiedPhoneCache = new Map<string, number>();
+// Menyimpan key yang sedang bermasalah/limit agar langsung dilewati selama 2 menit
+const keyCooldownUntil = new Map<string, number>();
+
 const PHONE_CACHE_TTL_MS = 15 * 60 * 1000;
+const KEY_COOLDOWN_MS = 2 * 60 * 1000;
 
 function normalizePhone(raw: string): string {
   const digits = raw.replace(/\D/g, "");
@@ -86,24 +90,40 @@ function isRetryableKeyError(err: unknown): boolean {
 async function withRotatedGeminiClient<T>(
   operation: (ai: GoogleGenAI, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
-  const keys = getApiKeys();
-  if (keys.length === 0) {
+  const allKeys = getApiKeys();
+  if (allKeys.length === 0) {
     throw new Error("NO_GEMINI_API_KEY");
   }
 
+  const now = Date.now();
+  // Prioritaskan key yang sedang tidak dalam masa istirahat (cooldown)
+  const healthyKeys = allKeys.filter((k) => (keyCooldownUntil.get(k) ?? 0) <= now);
+  const orderedKeys =
+    healthyKeys.length > 0
+      ? [...healthyKeys, ...allKeys.filter((k) => !healthyKeys.includes(k))]
+      : allKeys;
+
   let lastError: unknown;
 
-  // Selalu mulai dari Key #1 yang paling cepat & hangat, pindah ke cadangan hanya jika error/limit
-  for (let attempt = 0; attempt < keys.length; attempt++) {
-    const client = getGeminiClient(keys[attempt]);
-    const signal = AbortSignal.timeout(8000);
+  for (let attempt = 0; attempt < orderedKeys.length; attempt++) {
+    const activeKey = orderedKeys[attempt];
+    const client = getGeminiClient(activeKey);
+    // Timeout ketat 6.5 detik agar key bermasalah tidak menahan terlalu lama
+    const signal = AbortSignal.timeout(6500);
+    const startTs = Date.now();
 
     try {
-      return await operation(client, signal);
+      const res = await operation(client, signal);
+      // Jika berhasil cepat, pastikan status cooldown bersih
+      keyCooldownUntil.delete(activeKey);
+      return res;
     } catch (err) {
       lastError = err;
-      const canRetry = attempt < keys.length - 1 && isRetryableKeyError(err);
-      if (canRetry) {
+      const elapsed = Date.now() - startTs;
+      const canRetry = attempt < orderedKeys.length - 1 && isRetryableKeyError(err);
+      if (canRetry || elapsed >= 6000) {
+        // Tandai key ini sedang lambat/limit selama 2 menit ke depan
+        keyCooldownUntil.set(activeKey, Date.now() + KEY_COOLDOWN_MS);
         continue;
       }
       throw err;
@@ -243,13 +263,11 @@ export default async function handler(req: any, res: any) {
 
   const body = (req.body || {}) as TranslateRequestBody;
 
-  // Jalur pemanasan cepat (0 token Gemini)
   if (body.warmup === true) {
     res.setHeader("Cache-Control", "no-store, max-age=0");
     return res.status(200).json({ ok: true, warmed: "translate" });
   }
 
-  // Verifikasi nomor HP pembeli di whitelist Supabase (cache 15 menit)
   const supabaseUrl = process.env.SUPABASE_URL;
   const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const userPhone = normalizePhone(String(req.headers["x-user-phone"] || ""));
