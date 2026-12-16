@@ -87,13 +87,16 @@ export function useVoiceTranslator() {
     isWarmingRef.current = true;
     setStatus("warming");
 
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 7000);
+
     try {
       const warmupInit: RequestInit = {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ warmup: true }),
         cache: "no-store",
-        signal: AbortSignal.timeout(7000),
+        signal: controller.signal,
       };
 
       await Promise.all([
@@ -103,6 +106,7 @@ export function useVoiceTranslator() {
     } catch {
       // Tetap buka kunci setelah timeout agar pengguna tidak terjebak jika sinyal lambat
     } finally {
+      window.clearTimeout(timeoutId);
       isWarmingRef.current = false;
       if (!isUnmountedRef.current) {
         setStatus((curr) =>
