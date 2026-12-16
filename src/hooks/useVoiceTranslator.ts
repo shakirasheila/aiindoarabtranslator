@@ -249,6 +249,7 @@ export function useVoiceTranslator() {
           return;
         }
 
+        // Opsi B: Teks terjemahan langsung tampil seketika tanpa menunggu TTS otomatis
         setMessages((prev) =>
           prev.map((m) =>
             m.id === msgId
@@ -258,7 +259,6 @@ export function useVoiceTranslator() {
         );
 
         setStatus("ready");
-        speakMessageNow(msgId, translated, direction);
       } catch (err) {
         if (isUnmountedRef.current) return;
         const errMsg =
@@ -272,7 +272,7 @@ export function useVoiceTranslator() {
         isBusyTranslatingRef.current = false;
       }
     },
-    [showHint, speakMessageNow],
+    [showHint],
   );
 
   const startRecording = useCallback(
@@ -395,7 +395,6 @@ export function useVoiceTranslator() {
     (direction: TranslationDirection) => {
       if (isWarmingRef.current) return;
 
-      unlockSpeechSynthesis();
       void requestWakeLock();
 
       if (activeDirectionRef.current === direction) {
@@ -420,6 +419,7 @@ export function useVoiceTranslator() {
     showHint("Rekaman dibatalkan.");
   }, [getRecorder, showHint, stopTimer]);
 
+  // Tombol speaker manual pada kartu hasil (opsional bila ingin dibunyikan)
   const replayMessage = useCallback(
     (messageId: string) => {
       unlockSpeechSynthesis();
