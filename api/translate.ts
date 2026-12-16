@@ -13,8 +13,6 @@ const clientCache = new Map<string, GoogleGenAI>();
 const verifiedPhoneCache = new Map<string, number>();
 const PHONE_CACHE_TTL_MS = 15 * 60 * 1000;
 
-let nextKeyIndex = 0;
-
 function normalizePhone(raw: string): string {
   const digits = raw.replace(/\D/g, "");
   if (!digits) return "";
@@ -93,15 +91,12 @@ async function withRotatedGeminiClient<T>(
     throw new Error("NO_GEMINI_API_KEY");
   }
 
-  const startIndex = nextKeyIndex % keys.length;
-  nextKeyIndex = (startIndex + 1) % keys.length;
-
   let lastError: unknown;
 
+  // Selalu mulai dari Key #1 yang paling cepat & hangat, pindah ke cadangan hanya jika error/limit
   for (let attempt = 0; attempt < keys.length; attempt++) {
-    const keyIdx = (startIndex + attempt) % keys.length;
-    const client = getGeminiClient(keys[keyIdx]);
-    const signal = AbortSignal.timeout(18000);
+    const client = getGeminiClient(keys[attempt]);
+    const signal = AbortSignal.timeout(8000);
 
     try {
       return await operation(client, signal);
