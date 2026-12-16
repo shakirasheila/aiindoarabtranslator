@@ -172,6 +172,27 @@ export function useVoiceTranslator() {
     };
   }, [requestWakeLock, stopTimer, warmUpServer]);
 
+  const speakMessageNow = useCallback(
+    (messageId: string, text: string, direction: TranslationDirection) => {
+      const lang = direction === "id-to-ar" ? "ar-SA" : "id-ID";
+      speakTranslation(text, lang, {
+        onStart: () => {
+          if (isUnmountedRef.current) return;
+          setPlayingMessageId(messageId);
+          setStatus((curr) =>
+            curr === "recording" || curr === "translating" ? curr : "speaking",
+          );
+        },
+        onEnd: () => {
+          if (isUnmountedRef.current) return;
+          setPlayingMessageId((curr) => (curr === messageId ? null : curr));
+          setStatus((curr) => (curr === "speaking" ? "ready" : curr));
+        },
+      });
+    },
+    [],
+  );
+
   const sendTextForTranslation = useCallback(
     async (
       direction: TranslationDirection,
@@ -261,6 +282,9 @@ export function useVoiceTranslator() {
           ),
         );
         setStatus("ready");
+
+        // Teks tampil sekaligus langsung dibunyikan otomatis
+        speakMessageNow(msgId, translated, direction);
       } catch (err) {
         if (isUnmountedRef.current) return;
         const errMsg =
@@ -274,7 +298,7 @@ export function useVoiceTranslator() {
         isBusyTranslatingRef.current = false;
       }
     },
-    [showHint],
+    [showHint, speakMessageNow],
   );
 
   const startRecording = useCallback(
@@ -442,6 +466,7 @@ export function useVoiceTranslator() {
     (direction: TranslationDirection) => {
       if (isWarmingRef.current) return;
 
+      unlockSpeechSynthesis();
       void requestWakeLock();
 
       if (activeDirectionRef.current === direction) {
@@ -485,23 +510,9 @@ export function useVoiceTranslator() {
       const target = messages.find((m) => m.id === messageId);
       if (!target || !target.translatedText.trim()) return;
 
-      const lang = target.direction === "id-to-ar" ? "ar-SA" : "id-ID";
-      speakTranslation(target.translatedText, lang, {
-        onStart: () => {
-          if (isUnmountedRef.current) return;
-          setPlayingMessageId(target.id);
-          setStatus((curr) =>
-            curr === "recording" || curr === "translating" ? curr : "speaking",
-          );
-        },
-        onEnd: () => {
-          if (isUnmountedRef.current) return;
-          setPlayingMessageId((curr) => (curr === target.id ? null : curr));
-          setStatus((curr) => (curr === "speaking" ? "ready" : curr));
-        },
-      });
+      speakMessageNow(target.id, target.translatedText, target.direction);
     },
-    [messages, playingMessageId, requestWakeLock],
+    [messages, playingMessageId, requestWakeLock, speakMessageNow],
   );
 
   const clearHistory = useCallback(() => {
