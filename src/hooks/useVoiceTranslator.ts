@@ -66,12 +66,14 @@ export function useVoiceTranslator() {
   const interimTranscriptRef = useRef<string>("");
   const isManualStopRef = useRef(false);
   const isCancelledRef = useRef(false);
+  const hasSubmittedCurrentTurnRef = useRef(false);
   const isBusyTranslatingRef = useRef(false);
   const isWarmingRef = useRef(
     typeof navigator === "undefined" || navigator.onLine !== false,
   );
   const recordingStartTsRef = useRef(0);
   const timerIntervalRef = useRef<number | null>(null);
+  const stopFallbackTimeoutRef = useRef<number | null>(null);
   const hintTimeoutRef = useRef<number | null>(null);
   const isUnmountedRef = useRef(false);
 
@@ -90,6 +92,10 @@ export function useVoiceTranslator() {
     if (timerIntervalRef.current !== null) {
       window.clearInterval(timerIntervalRef.current);
       timerIntervalRef.current = null;
+    }
+    if (stopFallbackTimeoutRef.current !== null) {
+      window.clearTimeout(stopFallbackTimeoutRef.current);
+      stopFallbackTimeoutRef.current = null;
     }
   }, []);
 
@@ -301,6 +307,25 @@ export function useVoiceTranslator() {
     [showHint, speakMessageNow],
   );
 
+  const finalizeAndSubmit = useCallback(
+    (direction: TranslationDirection) => {
+      if (hasSubmittedCurrentTurnRef.current) return;
+      hasSubmittedCurrentTurnRef.current = true;
+
+      const elapsed = Date.now() - recordingStartTsRef.current;
+      const fullText = `${capturedTranscriptRef.current} ${interimTranscriptRef.current}`.trim();
+
+      stopTimer();
+      activeDirectionRef.current = null;
+      setActiveDirection(null);
+      setRecordingElapsedMs(0);
+      setWaveBars(IDLE_BARS);
+
+      void sendTextForTranslation(direction, fullText, elapsed);
+    },
+    [sendTextForTranslation, stopTimer],
+  );
+
   const startRecording = useCallback(
     (direction: TranslationDirection) => {
       if (
@@ -334,6 +359,7 @@ export function useVoiceTranslator() {
       interimTranscriptRef.current = "";
       isManualStopRef.current = false;
       isCancelledRef.current = false;
+      hasSubmittedCurrentTurnRef.current = false;
 
       const recognition = new SpeechRec();
       recognition.lang = direction === "id-to-ar" ? "id-ID" : "ar-SA";
@@ -410,16 +436,7 @@ export function useVoiceTranslator() {
           return;
         }
 
-        const elapsed = Date.now() - recordingStartTsRef.current;
-        const fullText = `${capturedTranscriptRef.current} ${interimTranscriptRef.current}`.trim();
-
-        stopTimer();
-        activeDirectionRef.current = null;
-        setActiveDirection(null);
-        setRecordingElapsedMs(0);
-        setWaveBars(IDLE_BARS);
-
-        void sendTextForTranslation(direction, fullText, elapsed);
+        finalizeAndSubmit(direction);
       };
 
       try {
@@ -449,18 +466,37 @@ export function useVoiceTranslator() {
         );
       }
     },
-    [sendTextForTranslation, stopTimer],
+    [finalizeAndSubmit, stopTimer],
   );
 
-  const stopAndTranslate = useCallback((direction: TranslationDirection) => {
-    if (activeDirectionRef.current !== direction) return;
-    isManualStopRef.current = true;
-    try {
-      recognitionRef.current?.stop();
-    } catch {
-      // ignore
-    }
-  }, []);
+  const stopAndTranslate = useCallback(
+    (direction: TranslationDirection) => {
+      if (activeDirectionRef.current !== direction) return;
+      isManualStopRef.current = true;
+      try {
+        recognitionRef.current?.stop();
+      } catch {
+        // ignore
+      }
+
+      // Pengaman: jika browser HP lambat menutup mikrofon >800ms, langsung kirim teks yang sudah tertangkap
+      stopFallbackTimeoutRef.current = window.setTimeout(() => {
+        if (
+          activeDirectionRef.current === direction &&
+          !isCancelledRef.current &&
+          !hasSubmittedCurrentTurnRef.current
+        ) {
+          try {
+            recognitionRef.current?.abort();
+          } catch {
+            // ignore
+          }
+          finalizeAndSubmit(direction);
+        }
+      }, 800);
+    },
+    [finalizeAndSubmit],
+  );
 
   const toggleDirection = useCallback(
     (direction: TranslationDirection) => {
@@ -482,6 +518,7 @@ export function useVoiceTranslator() {
     stopTimer();
     isCancelledRef.current = true;
     isManualStopRef.current = true;
+    hasSubmittedCurrentTurnRef.current = true;
     activeDirectionRef.current = null;
     setActiveDirection(null);
     setRecordingElapsedMs(0);
