@@ -1,6 +1,7 @@
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
 interface TranslateImageRequestBody {
+  warmup?: boolean;
   imageBase64?: string;
   mimeType?: string;
 }
@@ -91,7 +92,7 @@ async function withRotatedGeminiClient<T>(
   for (let attempt = 0; attempt < keys.length; attempt++) {
     const keyIdx = (startIndex + attempt) % keys.length;
     const client = getGeminiClient(keys[keyIdx]);
-    const signal = AbortSignal.timeout(12000);
+    const signal = AbortSignal.timeout(18000);
 
     try {
       return await operation(client, signal);
@@ -128,7 +129,14 @@ export default async function handler(req: any, res: any) {
     return res.status(405).json({ error: "Method not allowed" });
   }
 
-  // Verifikasi nomor HP pembeli di whitelist Supabase (cache 15 menit)
+  const body = (req.body || {}) as TranslateImageRequestBody;
+
+  // Jalur pemanasan cepat (0 token Gemini) untuk membangunkan container Vercel
+  if (body.warmup === true) {
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).json({ ok: true, warmed: "translate-image" });
+  }
+
   const supabaseUrl = process.env.SUPABASE_URL;
   const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
   const userPhone = normalizePhone(String(req.headers["x-user-phone"] || ""));
@@ -168,7 +176,6 @@ export default async function handler(req: any, res: any) {
     }
   }
 
-  const body = (req.body || {}) as TranslateImageRequestBody;
   const { imageBase64, mimeType } = body;
 
   if (!imageBase64 || typeof imageBase64 !== "string" || imageBase64.length < 200) {
@@ -196,6 +203,7 @@ export default async function handler(req: any, res: any) {
         config: {
           systemInstruction: SYSTEM_INSTRUCTION,
           responseMimeType: "application/json",
+          maxOutputTokens: 320,
           thinkingConfig: {
             thinkingLevel: ThinkingLevel.MINIMAL,
           },
