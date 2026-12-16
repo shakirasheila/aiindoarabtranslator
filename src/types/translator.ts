@@ -1,6 +1,7 @@
 export type TranslationDirection = "id-to-ar" | "ar-to-id";
 
 export type TranslatorStatus =
+  | "warming"
   | "ready"
   | "recording"
   | "translating"
