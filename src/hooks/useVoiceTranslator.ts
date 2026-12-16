@@ -176,7 +176,7 @@ export function useVoiceTranslator() {
   const sendAudioForTranslation = useCallback(
     async (
       direction: TranslationDirection,
-      base64: string,
+      audioBlob: Blob,
       mimeType: string,
       durationMs: number,
     ) => {
@@ -205,17 +205,16 @@ export function useVoiceTranslator() {
             ? localStorage.getItem(STORAGE_KEY) || ""
             : "";
 
+        // Kirim audio binary langsung tanpa pembengkakan Base64/JSON
         const res = await fetch("/api/translate", {
           method: "POST",
           headers: {
-            "Content-Type": "application/json",
+            "Content-Type": mimeType || "audio/webm",
+            "x-audio-mime": mimeType || "audio/webm",
+            "x-direction": direction,
             "x-user-phone": buyerPhone,
           },
-          body: JSON.stringify({
-            audioBase64: base64,
-            mimeType,
-            direction,
-          }),
+          body: audioBlob,
         });
 
         if (isUnmountedRef.current) return;
@@ -260,7 +259,6 @@ export function useVoiceTranslator() {
           return;
         }
 
-        // Baca streaming teks secara real-time saat kata pertama tiba
         const reader = res.body.getReader();
         const decoder = new TextDecoder("utf-8");
         let buffer = "";
@@ -455,7 +453,7 @@ export function useVoiceTranslator() {
 
       await sendAudioForTranslation(
         direction,
-        recorded.base64,
+        recorded.blob,
         recorded.mimeType,
         recorded.durationMs,
       );
