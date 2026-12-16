@@ -101,7 +101,7 @@ async function withRotatedGeminiClient<T>(
   for (let attempt = 0; attempt < keys.length; attempt++) {
     const keyIdx = (startIndex + attempt) % keys.length;
     const client = getGeminiClient(keys[keyIdx]);
-    const signal = AbortSignal.timeout(15000);
+    const signal = AbortSignal.timeout(20000);
 
     try {
       return await operation(client, signal);
@@ -241,6 +241,10 @@ async function forceTranslateText(
   return cleanTranslationText(retry.text ?? "");
 }
 
+function sendSseEvent(res: any, payload: Record<string, unknown>) {
+  res.write(`data: ${JSON.stringify(payload)}\n\n`);
+}
+
 export default async function handler(req: any, res: any) {
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
@@ -320,9 +324,18 @@ export default async function handler(req: any, res: any) {
       ? "Audio ini berisi ucapan Bahasa Indonesia. Terjemahkan maknanya langsung ke Bahasa Arab (aksara Arab saja, jangan ulangi Bahasa Indonesianya)."
       : "Audio ini berisi ucapan Bahasa Arab (Fushah atau dialek Amiyah Saudi/Hijazi/Teluk/Mesir/Syam). Terjemahkan maknanya langsung ke Bahasa Indonesia (aksara Latin saja, JANGAN tulis huruf Arab atau mengulang ucapan Arabnya).";
 
+  // Aktifkan streaming HTTP (Server-Sent Events) tanpa pemotongan token
+  res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+  res.setHeader("Cache-Control", "no-cache, no-transform");
+  res.setHeader("Connection", "keep-alive");
+  res.setHeader("X-Accel-Buffering", "no");
+  if (typeof res.flushHeaders === "function") {
+    res.flushHeaders();
+  }
+
   try {
-    const response = await withRotatedGeminiClient((ai, signal) =>
-      ai.models.generateContent({
+    const stream = await withRotatedGeminiClient((ai, signal) =>
+      ai.models.generateContentStream({
         model: FAST_MODEL,
         contents: [
           {
@@ -345,28 +358,53 @@ export default async function handler(req: any, res: any) {
       }),
     );
 
-    const rawText = (response.text ?? "").trim();
-    if (!rawText || rawText.includes(SILENCE_MARKER)) {
-      return res.status(200).json({ empty: true, direction, translation: "" });
-    }
+    let accumulated = "";
+    let isSilence = false;
 
-    let translation = cleanTranslationText(rawText);
+    for await (const chunk of stream) {
+      const piece = chunk.text ?? "";
+      if (!piece) continue;
+      accumulated += piece;
 
-    if (translation && isWrongOutputScript(translation, direction)) {
-      const corrected = await forceTranslateText(translation, direction);
-      if (corrected && !corrected.includes(SILENCE_MARKER)) {
-        translation = corrected;
+      if (accumulated.includes(SILENCE_MARKER)) {
+        isSilence = true;
+        break;
+      }
+
+      const cleanedPartial = cleanTranslationText(accumulated);
+      if (
+        cleanedPartial &&
+        !SILENCE_MARKER.startsWith(cleanedPartial) &&
+        !isWrongOutputScript(cleanedPartial, direction)
+      ) {
+        sendSseEvent(res, { type: "chunk", text: cleanedPartial });
       }
     }
 
-    return res.status(200).json({
-      empty: translation.length === 0,
-      direction,
-      translation,
+    if (isSilence || !accumulated.trim()) {
+      sendSseEvent(res, { type: "done", empty: true, translation: "" });
+      return res.end();
+    }
+
+    let finalTranslation = cleanTranslationText(accumulated);
+
+    if (finalTranslation && isWrongOutputScript(finalTranslation, direction)) {
+      const corrected = await forceTranslateText(finalTranslation, direction);
+      if (corrected && !corrected.includes(SILENCE_MARKER)) {
+        finalTranslation = corrected;
+      }
+    }
+
+    sendSseEvent(res, {
+      type: "done",
+      empty: finalTranslation.length === 0,
+      translation: finalTranslation,
     });
+    return res.end();
   } catch (err) {
-    console.error("[Tarjamah] /api/translate error:", err);
-    const { status, message } = classifyGeminiError(err);
-    return res.status(status).json({ error: message });
+    console.error("[Tarjamah] /api/translate stream error:", err);
+    const { message } = classifyGeminiError(err);
+    sendSseEvent(res, { type: "error", error: message });
+    return res.end();
   }
 }
