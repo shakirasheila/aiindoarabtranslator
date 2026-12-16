@@ -1,4 +1,4 @@
-import { GoogleGenAI, ThinkingLevel } from "@google/genai";
+import { GoogleGenAI, ThinkingLevel, Type } from "@google/genai";
 
 interface TranslateImageRequestBody {
   warmup?: boolean;
@@ -15,8 +15,10 @@ export interface PhotoTarjimResult {
 
 const clientCache = new Map<string, GoogleGenAI>();
 const verifiedPhoneCache = new Map<string, number>();
-const PHONE_CACHE_TTL_MS = 15 * 60 * 1000;
-let nextKeyIndex = 0;
+const keyCooldownUntil = new Map<string, number>();
+
+const PHONE_CACHE_TTL_MS = 60 * 60 * 1000;
+const KEY_COOLDOWN_MS = 2 * 60 * 1000;
 
 function normalizePhone(raw: string): string {
   const digits = raw.replace(/\D/g, "");
@@ -29,6 +31,7 @@ function normalizePhone(raw: string): string {
 function getApiKeys(): string[] {
   const keys: string[] = [];
   const seen = new Set<string>();
+
   const addKey = (raw: string | undefined) => {
     if (!raw) return;
     const cleaned = raw.trim().replace(/^["']|["']$/g, "").trim();
@@ -37,6 +40,7 @@ function getApiKeys(): string[] {
       keys.push(cleaned);
     }
   };
+
   if (process.env.GEMINI_API_KEYS) {
     for (const part of process.env.GEMINI_API_KEYS.split(",")) {
       addKey(part);
@@ -82,23 +86,34 @@ function isRetryableKeyError(err: unknown): boolean {
 async function withRotatedGeminiClient<T>(
   operation: (ai: GoogleGenAI, signal: AbortSignal) => Promise<T>,
 ): Promise<T> {
-  const keys = getApiKeys();
-  if (keys.length === 0) throw new Error("NO_GEMINI_API_KEY");
+  const allKeys = getApiKeys();
+  if (allKeys.length === 0) throw new Error("NO_GEMINI_API_KEY");
 
-  const startIndex = nextKeyIndex % keys.length;
-  nextKeyIndex = (startIndex + 1) % keys.length;
+  const now = Date.now();
+  const healthyKeys = allKeys.filter((k) => (keyCooldownUntil.get(k) ?? 0) <= now);
+  const orderedKeys =
+    healthyKeys.length > 0
+      ? [...healthyKeys, ...allKeys.filter((k) => !healthyKeys.includes(k))]
+      : allKeys;
+
   let lastError: unknown;
 
-  for (let attempt = 0; attempt < keys.length; attempt++) {
-    const keyIdx = (startIndex + attempt) % keys.length;
-    const client = getGeminiClient(keys[keyIdx]);
-    const signal = AbortSignal.timeout(18000);
+  for (let attempt = 0; attempt < orderedKeys.length; attempt++) {
+    const activeKey = orderedKeys[attempt];
+    const client = getGeminiClient(activeKey);
+    const signal = AbortSignal.timeout(5500);
+    const startTs = Date.now();
 
     try {
-      return await operation(client, signal);
+      const res = await operation(client, signal);
+      keyCooldownUntil.delete(activeKey);
+      return res;
     } catch (err) {
       lastError = err;
-      if (attempt < keys.length - 1 && isRetryableKeyError(err)) {
+      const elapsed = Date.now() - startTs;
+      const canRetry = attempt < orderedKeys.length - 1 && isRetryableKeyError(err);
+      if (canRetry || elapsed >= 5200) {
+        keyCooldownUntil.set(activeKey, Date.now() + KEY_COOLDOWN_MS);
         continue;
       }
       throw err;
@@ -107,22 +122,8 @@ async function withRotatedGeminiClient<T>(
   throw lastError;
 }
 
-const SYSTEM_INSTRUCTION = `Anda adalah asisten Foto Tarjim khusus jamaah Umroh dan Haji di Arab Saudi.
-Tugas Anda membaca teks berbahasa Arab pada foto (papan petunjuk jalan, rambu masjid, nama pintu, kaligrafi, doa, menu, label obat, atau pengumuman) lalu memberikan penjelasan ringkas dan akurat dalam format JSON valid.
-
-ATURAN OUTPUT JSON (WAJIB IKUTI PERSIS):
-{
-  "hasArabicText": true,
-  "arabicText": "Teks Arab asli yang terbaca pada foto dengan HARAKAT LENGKAP agar mudah dibaca",
-  "transliteration": "Cara baca aksara Latin yang mudah dilafalkan orang Indonesia",
-  "translation": "Terjemahan Bahasa Indonesia yang jelas, natural, dan akurat",
-  "context": "Penjelasan konteks praktis maksimal 1-2 kalimat singkat untuk jamaah (misal: fungsi rambu, lokasi umum, atau makna doa/kaligrafi)"
-}
-
-ATURAN KHUSUS:
-- Jika pada foto tidak ada tulisan Arab yang jelas atau gambar terlalu buram, isi "hasArabicText": false dan kosongkan field string lainnya.
-- Jangan menulis markdown \`\`\`json di luar objek JSON, keluarkan JSON murni saja.
-- Pastikan bagian "context" tetap padat (maksimal 25 kata) agar cepat dibaca di HP.`;
+const SYSTEM_INSTRUCTION =
+  "Anda adalah asisten Foto Tarjim untuk jamaah Umroh/Haji. Baca tulisan Arab utama pada foto, berikan harakat secukupnya agar mudah dibaca, transliterasi Latin, terjemahan Bahasa Indonesia yang akurat, serta konteks praktis singkat (maksimal 15 kata). Jika tidak ada tulisan Arab yang jelas, set hasArabicText ke false.";
 
 export default async function handler(req: any, res: any) {
   if (req.method !== "POST") {
@@ -131,7 +132,6 @@ export default async function handler(req: any, res: any) {
 
   const body = (req.body || {}) as TranslateImageRequestBody;
 
-  // Jalur pemanasan cepat (0 token Gemini) untuk membangunkan container Vercel
   if (body.warmup === true) {
     res.setHeader("Cache-Control", "no-store, max-age=0");
     return res.status(200).json({ ok: true, warmed: "translate-image" });
@@ -197,13 +197,30 @@ export default async function handler(req: any, res: any) {
             },
           },
           {
-            text: "Baca teks Arab pada foto ini, beri harakat lengkap, transliterasi Latin, terjemahan Indonesia, dan konteks singkatnya dalam format JSON.",
+            text: "Terjemahkan teks Arab pada foto ini secara ringkas.",
           },
         ],
         config: {
           systemInstruction: SYSTEM_INSTRUCTION,
           responseMimeType: "application/json",
-          maxOutputTokens: 320,
+          responseSchema: {
+            type: Type.OBJECT,
+            properties: {
+              hasArabicText: { type: Type.BOOLEAN },
+              arabicText: { type: Type.STRING },
+              transliteration: { type: Type.STRING },
+              translation: { type: Type.STRING },
+              context: { type: Type.STRING },
+            },
+            required: [
+              "hasArabicText",
+              "arabicText",
+              "transliteration",
+              "translation",
+              "context",
+            ],
+          },
+          maxOutputTokens: 240,
           thinkingConfig: {
             thinkingLevel: ThinkingLevel.MINIMAL,
           },
