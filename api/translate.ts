@@ -1,10 +1,13 @@
 import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 
-export const config = {
-  runtime: "edge",
-};
-
 type TranslationDirection = "id-to-ar" | "ar-to-id";
+
+interface TranslateRequestBody {
+  warmup?: boolean;
+  audioBase64?: string;
+  mimeType?: string;
+  direction?: TranslationDirection;
+}
 
 const clientCache = new Map<string, GoogleGenAI>();
 const verifiedPhoneCache = new Map<string, number>();
@@ -50,17 +53,6 @@ function getGeminiClient(apiKey: string): GoogleGenAI {
     clientCache.set(apiKey, client);
   }
   return client;
-}
-
-function arrayBufferToBase64(buffer: ArrayBuffer): string {
-  const bytes = new Uint8Array(buffer);
-  const chunkSize = 0x8000;
-  let binary = "";
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const sub = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...sub);
-  }
-  return btoa(binary);
 }
 
 function isRetryableKeyError(err: unknown): boolean {
@@ -109,15 +101,11 @@ async function withRotatedGeminiClient<T>(
   for (let attempt = 0; attempt < keys.length; attempt++) {
     const keyIdx = (startIndex + attempt) % keys.length;
     const client = getGeminiClient(keys[keyIdx]);
-    const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 20000);
+    const signal = AbortSignal.timeout(18000);
 
     try {
-      const result = await operation(client, controller.signal);
-      clearTimeout(timeoutId);
-      return result;
+      return await operation(client, signal);
     } catch (err) {
-      clearTimeout(timeoutId);
       lastError = err;
       const canRetry = attempt < keys.length - 1 && isRetryableKeyError(err);
       if (canRetry) {
@@ -147,7 +135,7 @@ const SYSTEM_INSTRUCTIONS: Record<TranslationDirection, string> = {
   ].join(" "),
 };
 
-function sanitizeMimeType(raw?: string | null): string {
+function sanitizeMimeType(raw?: string): string {
   if (!raw || typeof raw !== "string") return "audio/webm";
   const base = raw.split(";")[0].trim().toLowerCase();
   const allowed = new Set([
@@ -253,42 +241,29 @@ async function forceTranslateText(
   return cleanTranslationText(retry.text ?? "");
 }
 
-function jsonResponse(payload: Record<string, unknown>, status = 200): Response {
-  return new Response(JSON.stringify(payload), {
-    status,
-    headers: {
-      "Content-Type": "application/json",
-      "Cache-Control": "no-store, max-age=0",
-    },
-  });
-}
-
-export default async function handler(req: Request): Promise<Response> {
+export default async function handler(req: any, res: any) {
   if (req.method !== "POST") {
-    return jsonResponse({ error: "Method not allowed" }, 405);
+    return res.status(405).json({ error: "Method not allowed" });
   }
 
-  const contentTypeHeader = req.headers.get("content-type") || "";
+  const body = (req.body || {}) as TranslateRequestBody;
 
   // Jalur pemanasan cepat (0 token Gemini)
-  if (contentTypeHeader.includes("application/json")) {
-    const body = (await req.json().catch(() => ({}))) as { warmup?: boolean };
-    if (body.warmup === true) {
-      return jsonResponse({ ok: true, warmed: "translate-edge" });
-    }
+  if (body.warmup === true) {
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).json({ ok: true, warmed: "translate" });
   }
 
   // Verifikasi nomor HP pembeli di whitelist Supabase (cache 15 menit)
   const supabaseUrl = process.env.SUPABASE_URL;
   const supabaseKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  const userPhone = normalizePhone(req.headers.get("x-user-phone") || "");
+  const userPhone = normalizePhone(String(req.headers["x-user-phone"] || ""));
 
   if (supabaseUrl && supabaseKey) {
     if (!userPhone) {
-      return jsonResponse(
-        { error: "Sesi login tidak valid. Silakan login ulang dengan nomor HP terdaftar." },
-        401,
-      );
+      return res.status(401).json({
+        error: "Sesi login tidak valid. Silakan login ulang dengan nomor HP terdaftar.",
+      });
     }
 
     const cachedUntil = verifiedPhoneCache.get(userPhone);
@@ -296,8 +271,6 @@ export default async function handler(req: Request): Promise<Response> {
 
     if (!isCacheValid) {
       try {
-        const dbController = new AbortController();
-        const dbTimer = setTimeout(() => dbController.abort(), 4000);
         const check = await fetch(
           `${supabaseUrl}/rest/v1/allowed_phones?phone=eq.${encodeURIComponent(userPhone)}&select=phone`,
           {
@@ -305,146 +278,95 @@ export default async function handler(req: Request): Promise<Response> {
               apikey: supabaseKey,
               Authorization: `Bearer ${supabaseKey}`,
             },
-            signal: dbController.signal,
+            signal: AbortSignal.timeout(4000),
           },
         );
-        clearTimeout(dbTimer);
-
         const rows = check.ok ? await check.json() : [];
         if (!Array.isArray(rows) || rows.length === 0) {
-          return jsonResponse(
-            { error: "Akses ditolak. Nomor HP Anda tidak terdaftar." },
-            403,
-          );
+          return res.status(403).json({
+            error: "Akses ditolak. Nomor HP Anda tidak terdaftar.",
+          });
         }
         verifiedPhoneCache.set(userPhone, Date.now() + PHONE_CACHE_TTL_MS);
       } catch {
-        return jsonResponse(
-          { error: "Gagal memverifikasi izin akses ke database." },
-          500,
-        );
+        return res.status(500).json({
+          error: "Gagal memverifikasi izin akses ke database.",
+        });
       }
     }
   }
 
   if (getApiKeys().length === 0) {
-    return jsonResponse(
-      { error: "GEMINI_API_KEYS belum terbaca pada server Vercel." },
-      500,
-    );
+    return res.status(500).json({
+      error: "GEMINI_API_KEYS belum terbaca pada server Vercel.",
+    });
   }
 
-  const direction = req.headers.get("x-direction") as TranslationDirection | null;
+  const { audioBase64, mimeType, direction } = body;
+
   if (direction !== "id-to-ar" && direction !== "ar-to-id") {
-    return jsonResponse({ error: "Arah terjemahan tidak valid." }, 400);
+    return res.status(400).json({ error: "Arah terjemahan tidak valid." });
   }
 
-  const audioBuffer = await req.arrayBuffer();
-  if (!audioBuffer || audioBuffer.byteLength < 120) {
-    return jsonResponse({ error: "Rekaman suara terlalu singkat atau kosong." }, 400);
+  if (!audioBase64 || typeof audioBase64 !== "string" || audioBase64.length < 100) {
+    return res.status(400).json({
+      error: "Rekaman suara terlalu singkat atau kosong.",
+    });
   }
 
-  const audioBase64 = arrayBufferToBase64(audioBuffer);
-  const cleanMimeType = sanitizeMimeType(
-    req.headers.get("x-audio-mime") || contentTypeHeader,
-  );
-
+  const cleanMimeType = sanitizeMimeType(mimeType);
   const prompt =
     direction === "id-to-ar"
       ? "Audio ini berisi ucapan Bahasa Indonesia. Terjemahkan maknanya langsung ke Bahasa Arab (aksara Arab saja, jangan ulangi Bahasa Indonesianya)."
       : "Audio ini berisi ucapan Bahasa Arab (Fushah atau dialek Amiyah Saudi/Hijazi/Teluk/Mesir/Syam). Terjemahkan maknanya langsung ke Bahasa Indonesia (aksara Latin saja, JANGAN tulis huruf Arab atau mengulang ucapan Arabnya).";
 
-  const encoder = new TextEncoder();
-
-  const readable = new ReadableStream({
-    async start(controller) {
-      const sendEvent = (payload: Record<string, unknown>) => {
-        controller.enqueue(encoder.encode(`data: ${JSON.stringify(payload)}\n\n`));
-      };
-
-      try {
-        const stream = await withRotatedGeminiClient((ai, signal) =>
-          ai.models.generateContentStream({
-            model: FAST_MODEL,
-            contents: [
-              {
-                inlineData: {
-                  mimeType: cleanMimeType,
-                  data: audioBase64,
-                },
-              },
-              {
-                text: prompt,
-              },
-            ],
-            config: {
-              systemInstruction: SYSTEM_INSTRUCTIONS[direction],
-              thinkingConfig: {
-                thinkingLevel: ThinkingLevel.MINIMAL,
-              },
-              abortSignal: signal,
+  try {
+    const response = await withRotatedGeminiClient((ai, signal) =>
+      ai.models.generateContent({
+        model: FAST_MODEL,
+        contents: [
+          {
+            inlineData: {
+              mimeType: cleanMimeType,
+              data: audioBase64,
             },
-          }),
-        );
+          },
+          {
+            text: prompt,
+          },
+        ],
+        config: {
+          systemInstruction: SYSTEM_INSTRUCTIONS[direction],
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.MINIMAL,
+          },
+          abortSignal: signal,
+        },
+      }),
+    );
 
-        let accumulated = "";
-        let isSilence = false;
+    const rawText = (response.text ?? "").trim();
+    if (!rawText || rawText.includes(SILENCE_MARKER)) {
+      return res.status(200).json({ empty: true, direction, translation: "" });
+    }
 
-        for await (const chunk of stream) {
-          const piece = chunk.text ?? "";
-          if (!piece) continue;
-          accumulated += piece;
+    let translation = cleanTranslationText(rawText);
 
-          if (accumulated.includes(SILENCE_MARKER)) {
-            isSilence = true;
-            break;
-          }
-
-          const cleanedPartial = cleanTranslationText(accumulated);
-          if (
-            cleanedPartial &&
-            !SILENCE_MARKER.startsWith(cleanedPartial) &&
-            !isWrongOutputScript(cleanedPartial, direction)
-          ) {
-            sendEvent({ type: "chunk", text: cleanedPartial });
-          }
-        }
-
-        if (isSilence || !accumulated.trim()) {
-          sendEvent({ type: "done", empty: true, translation: "" });
-          controller.close();
-          return;
-        }
-
-        let finalTranslation = cleanTranslationText(accumulated);
-
-        if (finalTranslation && isWrongOutputScript(finalTranslation, direction)) {
-          const corrected = await forceTranslateText(finalTranslation, direction);
-          if (corrected && !corrected.includes(SILENCE_MARKER)) {
-            finalTranslation = corrected;
-          }
-        }
-
-        sendEvent({
-          type: "done",
-          empty: finalTranslation.length === 0,
-          translation: finalTranslation,
-        });
-        controller.close();
-      } catch (err) {
-        console.error("[Tarjamah] /api/translate edge stream error:", err);
-        const { message } = classifyGeminiError(err);
-        sendEvent({ type: "error", error: message });
-        controller.close();
+    if (translation && isWrongOutputScript(translation, direction)) {
+      const corrected = await forceTranslateText(translation, direction);
+      if (corrected && !corrected.includes(SILENCE_MARKER)) {
+        translation = corrected;
       }
-    },
-  });
+    }
 
-  return new Response(readable, {
-    status: 200,
-    headers: {
-      "Content-Type": "text/event-stream; charset=utf-8",
-      "Cache-Control": "no-cache, no-transform",
-    },
-  });
+    return res.status(200).json({
+      empty: translation.length === 0,
+      direction,
+      translation,
+    });
+  } catch (err) {
+    console.error("[Tarjamah] /api/translate error:", err);
+    const { status, message } = classifyGeminiError(err);
+    return res.status(status).json({ error: message });
+  }
 }
