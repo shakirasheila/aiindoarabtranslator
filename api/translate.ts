@@ -3,13 +3,13 @@ import { GoogleGenAI, ThinkingLevel } from "@google/genai";
 type TranslationDirection = "id-to-ar" | "ar-to-id";
 
 interface TranslateRequestBody {
+  warmup?: boolean;
   audioBase64?: string;
   mimeType?: string;
   direction?: TranslationDirection;
 }
 
 const clientCache = new Map<string, GoogleGenAI>();
-// Cache verifikasi nomor HP di memori server selama 15 menit agar tidak bolak-balik ke Supabase
 const verifiedPhoneCache = new Map<string, number>();
 const PHONE_CACHE_TTL_MS = 15 * 60 * 1000;
 
@@ -61,7 +61,7 @@ function isRetryableKeyError(err: unknown): boolean {
       ? Number((err as { status?: unknown }).status)
       : NaN;
 
-  if (status === 429 || status === 401 || status === 403 || status === 503 || status === 504) {
+  if ([429, 401, 403, 503, 504].includes(status)) {
     return true;
   }
 
@@ -101,8 +101,7 @@ async function withRotatedGeminiClient<T>(
   for (let attempt = 0; attempt < keys.length; attempt++) {
     const keyIdx = (startIndex + attempt) % keys.length;
     const client = getGeminiClient(keys[keyIdx]);
-    // Batasi maksimal 9 detik per API key agar tidak menggantung sampai 1 menit
-    const signal = AbortSignal.timeout(9000);
+    const signal = AbortSignal.timeout(15000);
 
     try {
       return await operation(client, signal);
@@ -231,6 +230,7 @@ async function forceTranslateText(
       contents: prompt,
       config: {
         systemInstruction: SYSTEM_INSTRUCTIONS[direction],
+        maxOutputTokens: 150,
         thinkingConfig: {
           thinkingLevel: ThinkingLevel.MINIMAL,
         },
@@ -243,11 +243,19 @@ async function forceTranslateText(
 }
 
 export default async function handler(req: any, res: any) {
-  const t0 = Date.now();
-
   if (req.method !== "POST") {
     return res.status(405).json({ error: "Method not allowed" });
   }
+
+  const body = (req.body || {}) as TranslateRequestBody;
+
+  // Jalur pemanasan cepat (0 token Gemini) untuk membangunkan container Vercel
+  if (body.warmup === true) {
+    res.setHeader("Cache-Control", "no-store, max-age=0");
+    return res.status(200).json({ ok: true, warmed: "translate" });
+  }
+
+  const t0 = Date.now();
 
   // Verifikasi nomor HP pembeli di whitelist Supabase (dengan cache 15 menit)
   const supabaseUrl = process.env.SUPABASE_URL;
@@ -299,7 +307,6 @@ export default async function handler(req: any, res: any) {
     });
   }
 
-  const body = (req.body || {}) as TranslateRequestBody;
   const { audioBase64, mimeType, direction } = body;
 
   if (direction !== "id-to-ar" && direction !== "ar-to-id") {
@@ -336,6 +343,7 @@ export default async function handler(req: any, res: any) {
         ],
         config: {
           systemInstruction: SYSTEM_INSTRUCTIONS[direction],
+          maxOutputTokens: 150,
           thinkingConfig: {
             thinkingLevel: ThinkingLevel.MINIMAL,
           },
