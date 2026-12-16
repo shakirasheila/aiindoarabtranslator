@@ -108,20 +108,20 @@ async function withRotatedGeminiClient<T>(
   for (let attempt = 0; attempt < orderedKeys.length; attempt++) {
     const activeKey = orderedKeys[attempt];
     const client = getGeminiClient(activeKey);
-    // Timeout ketat 6.5 detik agar key bermasalah tidak menahan terlalu lama
-    const signal = AbortSignal.timeout(6500);
+    // Timeout 15 detik agar cukup untuk koneksi + pemrosesan audio tanpa memutus key sehat
+    const signal = AbortSignal.timeout(15000);
     const startTs = Date.now();
 
     try {
       const res = await operation(client, signal);
-      // Jika berhasil cepat, pastikan status cooldown bersih
+      // Jika berhasil, pastikan status cooldown bersih
       keyCooldownUntil.delete(activeKey);
       return res;
     } catch (err) {
       lastError = err;
       const elapsed = Date.now() - startTs;
       const canRetry = attempt < orderedKeys.length - 1 && isRetryableKeyError(err);
-      if (canRetry || elapsed >= 6000) {
+      if (canRetry || elapsed >= 14500) {
         // Tandai key ini sedang lambat/limit selama 2 menit ke depan
         keyCooldownUntil.set(activeKey, Date.now() + KEY_COOLDOWN_MS);
         continue;
