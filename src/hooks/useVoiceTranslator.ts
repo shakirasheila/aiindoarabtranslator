@@ -218,12 +218,6 @@ export function useVoiceTranslator() {
           }),
         });
 
-        const payload = (await res.json()) as {
-          translation?: string;
-          empty?: boolean;
-          error?: string;
-        };
-
         if (isUnmountedRef.current) return;
 
         if (res.status === 401 || res.status === 403) {
@@ -234,15 +228,93 @@ export function useVoiceTranslator() {
           return;
         }
 
-        if (!res.ok) {
-          throw new Error(
-            payload.error || "Gagal memproses terjemahan dari server.",
+        const contentType = res.headers.get("content-type") || "";
+
+        if (!res.ok || !contentType.includes("text/event-stream") || !res.body) {
+          const payload = (await res.json().catch(() => ({}))) as {
+            translation?: string;
+            empty?: boolean;
+            error?: string;
+          };
+          if (!res.ok) {
+            throw new Error(
+              payload.error || "Gagal memproses terjemahan dari server.",
+            );
+          }
+          const translated = (payload.translation ?? "").trim();
+          if (payload.empty || !translated) {
+            setMessages((prev) => prev.filter((m) => m.id !== msgId));
+            setStatus("ready");
+            showHint("Suara tidak terdengar jelas. Dekatkan HP lalu coba rekam lagi.");
+            return;
+          }
+          setMessages((prev) =>
+            prev.map((m) =>
+              m.id === msgId
+                ? { ...m, translatedText: translated, status: "done" }
+                : m,
+            ),
           );
+          setStatus("ready");
+          speakMessageNow(msgId, translated, direction);
+          return;
         }
 
-        const translated = (payload.translation ?? "").trim();
+        // Baca streaming teks secara real-time saat kata pertama tiba
+        const reader = res.body.getReader();
+        const decoder = new TextDecoder("utf-8");
+        let buffer = "";
+        let finalTranslated = "";
+        let isEmpty = false;
 
-        if (payload.empty || !translated) {
+        while (true) {
+          const { value, done } = await reader.read();
+          if (done) break;
+          buffer += decoder.decode(value, { stream: true });
+
+          const lines = buffer.split("\n\n");
+          buffer = lines.pop() ?? "";
+
+          for (const block of lines) {
+            const dataLine = block
+              .split("\n")
+              .find((l) => l.startsWith("data: "));
+            if (!dataLine) continue;
+
+            const evt = JSON.parse(dataLine.slice(6)) as {
+              type?: "chunk" | "done" | "error";
+              text?: string;
+              translation?: string;
+              empty?: boolean;
+              error?: string;
+            };
+
+            if (isUnmountedRef.current) return;
+
+            if (evt.type === "error") {
+              throw new Error(evt.error || "Gagal menerjemahkan suara.");
+            }
+
+            if (evt.type === "chunk" && evt.text) {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === msgId
+                    ? { ...m, translatedText: evt.text!, status: "done" }
+                    : m,
+                ),
+              );
+            }
+
+            if (evt.type === "done") {
+              isEmpty = Boolean(evt.empty);
+              finalTranslated = (evt.translation ?? "").trim();
+            }
+          }
+        }
+
+        if (isUnmountedRef.current) return;
+
+        if (isEmpty || !finalTranslated) {
           setMessages((prev) => prev.filter((m) => m.id !== msgId));
           setStatus("ready");
           showHint("Suara tidak terdengar jelas. Dekatkan HP lalu coba rekam lagi.");
@@ -252,13 +324,13 @@ export function useVoiceTranslator() {
         setMessages((prev) =>
           prev.map((m) =>
             m.id === msgId
-              ? { ...m, translatedText: translated, status: "done" }
+              ? { ...m, translatedText: finalTranslated, status: "done" }
               : m,
           ),
         );
 
         setStatus("ready");
-        speakMessageNow(msgId, translated, direction);
+        speakMessageNow(msgId, finalTranslated, direction);
       } catch (err) {
         if (isUnmountedRef.current) return;
         const errMsg =
