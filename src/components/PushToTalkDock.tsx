@@ -27,14 +27,15 @@ export function PushToTalkDock({
   onCancel,
 }: PushToTalkDockProps) {
   const isRecording = activeDirection !== null;
+  const isWarming = status === "warming";
   const isTranslating = status === "translating";
   const isOffline = status === "offline";
 
   const idActive = activeDirection === "id-to-ar";
   const arActive = activeDirection === "ar-to-id";
 
-  const idDisabled = isTranslating || isOffline || arActive;
-  const arDisabled = isTranslating || isOffline || idActive;
+  const idDisabled = isWarming || isTranslating || isOffline || arActive;
+  const arDisabled = isWarming || isTranslating || isOffline || idActive;
 
   const handleContextMenu = (e: ReactMouseEvent<HTMLButtonElement>) => {
     e.preventDefault();
@@ -42,7 +43,7 @@ export function PushToTalkDock({
 
   return (
     <div className="shrink-0 bg-white/95 backdrop-blur-md border-t border-emerald-100/90 shadow-[0_-6px_24px_rgba(4,108,78,0.05)] px-3.5 pt-3 pb-[max(0.875rem,env(safe-area-inset-bottom))] z-20">
-      {/* Live Active Recording Strip (Pulsing Dot + 7-Band Waveform + Timer + Cancel) */}
+      {/* Live Active Recording Strip */}
       {isRecording && (
         <div
           role="status"
@@ -108,7 +109,7 @@ export function PushToTalkDock({
           }`}
         >
           <div className="flex items-center gap-1.5">
-            {isTranslating ? (
+            {isWarming || isTranslating ? (
               <Loader2 className="w-[17px] h-[17px] animate-spin shrink-0" aria-hidden="true" />
             ) : idActive ? (
               <Send className="w-[17px] h-[17px] shrink-0" aria-hidden="true" />
@@ -120,11 +121,15 @@ export function PushToTalkDock({
             </span>
           </div>
           <span className="text-[11px] font-medium text-emerald-50/95 whitespace-nowrap">
-            {idActive ? "Ketuk untuk terjemahkan" : "Ketuk Mulai → Arab"}
+            {isWarming
+              ? "Menyiapkan server..."
+              : idActive
+                ? "Ketuk untuk terjemahkan"
+                : "Ketuk Mulai → Arab"}
           </span>
         </button>
 
-        {/* Right Button (Hijau Toska / Teal): Arab (Fushah & Amiyah) -> Indonesia */}
+        {/* Right Button (Hijau Toska / Teal): Arab -> Indonesia */}
         <button
           type="button"
           disabled={arDisabled}
@@ -140,7 +145,7 @@ export function PushToTalkDock({
           }`}
         >
           <div className="flex items-center gap-1.5">
-            {isTranslating ? (
+            {isWarming || isTranslating ? (
               <Loader2 className="w-[17px] h-[17px] animate-spin shrink-0" aria-hidden="true" />
             ) : arActive ? (
               <Send className="w-[17px] h-[17px] shrink-0" aria-hidden="true" />
@@ -152,7 +157,11 @@ export function PushToTalkDock({
             </span>
           </div>
           <span className="text-[11px] font-medium text-teal-50/95 whitespace-nowrap">
-            {arActive ? "Ketuk untuk terjemahkan" : "Fushah/Amiyah → Indo"}
+            {isWarming
+              ? "Menyiapkan server..."
+              : arActive
+                ? "Ketuk untuk terjemahkan"
+                : "Fushah/Amiyah → Indo"}
           </span>
         </button>
       </div>
