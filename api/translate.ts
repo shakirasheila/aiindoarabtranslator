@@ -15,6 +15,10 @@ const keyCooldownUntil = new Map<string, number>();
 const PHONE_CACHE_TTL_MS = 60 * 60 * 1000;
 const KEY_COOLDOWN_MS = 2 * 60 * 1000;
 
+const FAST_MODEL = "gemini-3.5-flash-lite";
+const GROQ_MODEL = process.env.GROQ_MODEL?.trim() || "llama-3.3-70b-versatile";
+const PRIMARY_PROVIDER = (process.env.PRIMARY_PROVIDER || "gemini").trim().toLowerCase();
+
 function normalizePhone(raw: string): string {
   const digits = raw.replace(/\D/g, "");
   if (!digits) return "";
@@ -135,12 +139,14 @@ async function withRotatedGeminiClient<T>(
       ? [...healthyKeys, ...allKeys.filter((k) => !healthyKeys.includes(k))]
       : allKeys;
 
+  // Batasi maksimal 2 percobaan key agar masih tersisa waktu untuk fallback Groq
+  const maxAttempts = Math.min(orderedKeys.length, 2);
   let lastError: unknown;
 
-  for (let attempt = 0; attempt < orderedKeys.length; attempt++) {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
     const activeKey = orderedKeys[attempt];
     const client = getGeminiClient(activeKey);
-    const signal = AbortSignal.timeout(3200);
+    const signal = AbortSignal.timeout(2800);
     const startTs = Date.now();
 
     try {
@@ -150,8 +156,8 @@ async function withRotatedGeminiClient<T>(
     } catch (err) {
       lastError = err;
       const elapsed = Date.now() - startTs;
-      const canRetry = attempt < orderedKeys.length - 1 && isRetryableKeyError(err);
-      if (canRetry || elapsed >= 3000) {
+      const canRetry = attempt < maxAttempts - 1 && isRetryableKeyError(err);
+      if (canRetry || elapsed >= 2600) {
         keyCooldownUntil.set(activeKey, Date.now() + KEY_COOLDOWN_MS);
         continue;
       }
@@ -182,22 +188,75 @@ function cleanTranslationText(raw: string): string {
     .trim();
 }
 
-function classifyGeminiError(err: unknown): { status: number; message: string } {
+async function translateWithGroq(direction: TranslationDirection, prompt: string): Promise<string> {
+  const groqKey = process.env.GROQ_API_KEY?.trim();
+  if (!groqKey) {
+    throw new Error("NO_GROQ_API_KEY");
+  }
+
+  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${groqKey}`,
+    },
+    body: JSON.stringify({
+      model: GROQ_MODEL,
+      temperature: 0.2,
+      messages: [
+        { role: "system", content: SYSTEM_INSTRUCTIONS[direction] },
+        { role: "user", content: prompt },
+      ],
+    }),
+    signal: AbortSignal.timeout(3500),
+  });
+
+  if (!res.ok) {
+    const errText = await res.text().catch(() => "");
+    throw new Error(`GROQ_ERROR_${res.status}: ${errText.slice(0, 200)}`);
+  }
+
+  const data = (await res.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+  };
+
+  return cleanTranslationText(data.choices?.[0]?.message?.content ?? "");
+}
+
+async function translateWithGemini(direction: TranslationDirection, prompt: string): Promise<string> {
+  const response = await withRotatedGeminiClient((ai, signal) =>
+    ai.models.generateContent({
+      model: FAST_MODEL,
+      contents: prompt,
+      config: {
+        systemInstruction: SYSTEM_INSTRUCTIONS[direction],
+        thinkingConfig: {
+          thinkingLevel: ThinkingLevel.MINIMAL,
+        },
+        abortSignal: signal,
+      },
+    }),
+  );
+  return cleanTranslationText(response.text ?? "");
+}
+
+function classifyError(err: unknown): { status: number; message: string } {
   const raw = err instanceof Error ? err.message : String(err);
   const lower = raw.toLowerCase();
   if (raw === "NO_GEMINI_API_KEY") {
     return { status: 500, message: "GEMINI_API_KEYS belum terbaca di server Vercel." };
   }
+  if (raw === "NO_GROQ_API_KEY") {
+    return { status: 500, message: "GROQ_API_KEY belum terbaca di server Vercel." };
+  }
   if (lower.includes("timeout") || lower.includes("aborted")) {
     return { status: 504, message: "Server AI merespons terlalu lambat. Silakan ketuk ulang." };
   }
   if (lower.includes("resource_exhausted") || lower.includes("429") || lower.includes("quota")) {
-    return { status: 429, message: "Kuota API Gemini sedang penuh. Tunggu beberapa detik." };
+    return { status: 429, message: "Kuota API sedang penuh. Tunggu beberapa detik." };
   }
   return { status: 500, message: `Detail Error Server: ${raw}` };
 }
-
-const FAST_MODEL = "gemini-3.5-flash-lite";
 
 export default async function handler(req: any, res: any) {
   if (req.method !== "POST") {
@@ -269,23 +328,23 @@ export default async function handler(req: any, res: any) {
       : `Terjemahkan ucapan Bahasa Arab ini ke Bahasa Indonesia (aksara Latin saja, jangan tulis huruf Arab): "${cleanInput}"`;
 
   try {
-    const response = await withRotatedGeminiClient((ai, signal) =>
-      ai.models.generateContent({
-        model: FAST_MODEL,
-        contents: prompt,
-        config: {
-          systemInstruction: SYSTEM_INSTRUCTIONS[direction],
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.MINIMAL,
-          },
-          abortSignal: signal,
-        },
-      }),
-    );
+    let translation = "";
+    let usedProvider: "gemini" | "groq" = "gemini";
 
-    const translation = cleanTranslationText(response.text ?? "");
+    if (PRIMARY_PROVIDER === "groq") {
+      usedProvider = "groq";
+      translation = await translateWithGroq(direction, prompt);
+    } else {
+      try {
+        usedProvider = "gemini";
+        translation = await translateWithGemini(direction, prompt);
+      } catch (geminiErr) {
+        console.warn("[Tarjamah] Gemini gagal/timeout, pindah ke Groq:", geminiErr);
+        usedProvider = "groq";
+        translation = await translateWithGroq(direction, prompt);
+      }
+    }
 
-    // Simpan otomatis ke riwayat Supabase
     if (translation.length > 0) {
       await saveHistoryToSupabase({
         supabaseUrl,
@@ -298,14 +357,16 @@ export default async function handler(req: any, res: any) {
       });
     }
 
+    res.setHeader("X-Translator-Provider", usedProvider);
     return res.status(200).json({
       empty: translation.length === 0,
       direction,
       translation,
+      provider: usedProvider,
     });
   } catch (err) {
     console.error("[Tarjamah] /api/translate text error:", err);
-    const { status, message } = classifyGeminiError(err);
+    const { status, message } = classifyError(err);
     return res.status(status).json({ error: message });
   }
 }
