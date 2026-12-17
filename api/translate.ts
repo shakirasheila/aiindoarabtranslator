@@ -11,6 +11,7 @@ interface TranslateRequestBody {
 const clientCache = new Map<string, GoogleGenAI>();
 const verifiedPhoneCache = new Map<string, number>();
 const keyCooldownUntil = new Map<string, number>();
+const groqCooldownUntil = new Map<string, number>();
 
 const PHONE_CACHE_TTL_MS = 60 * 60 * 1000;
 const KEY_COOLDOWN_MS = 2 * 60 * 1000;
@@ -85,6 +86,28 @@ function getApiKeys(): string[] {
   return keys;
 }
 
+function getGroqApiKeys(): string[] {
+  const keys: string[] = [];
+  const seen = new Set<string>();
+
+  const addKey = (raw: string | undefined) => {
+    if (!raw) return;
+    const cleaned = raw.trim().replace(/^["']|["']$/g, "").trim();
+    if (cleaned && !seen.has(cleaned)) {
+      seen.add(cleaned);
+      keys.push(cleaned);
+    }
+  };
+
+  if (process.env.GROQ_API_KEY) {
+    for (const part of process.env.GROQ_API_KEY.split(",")) {
+      addKey(part);
+    }
+  }
+
+  return keys;
+}
+
 function getGeminiClient(apiKey: string): GoogleGenAI {
   let client = clientCache.get(apiKey);
   if (!client) {
@@ -139,7 +162,6 @@ async function withRotatedGeminiClient<T>(
       ? [...healthyKeys, ...allKeys.filter((k) => !healthyKeys.includes(k))]
       : allKeys;
 
-  // Batasi maksimal 2 percobaan key agar masih tersisa waktu untuk fallback Groq
   const maxAttempts = Math.min(orderedKeys.length, 2);
   let lastError: unknown;
 
@@ -189,38 +211,67 @@ function cleanTranslationText(raw: string): string {
 }
 
 async function translateWithGroq(direction: TranslationDirection, prompt: string): Promise<string> {
-  const groqKey = process.env.GROQ_API_KEY?.trim();
-  if (!groqKey) {
+  const allKeys = getGroqApiKeys();
+  if (allKeys.length === 0) {
     throw new Error("NO_GROQ_API_KEY");
   }
 
-  const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
-    method: "POST",
-    headers: {
-      "Content-Type": "application/json",
-      Authorization: `Bearer ${groqKey}`,
-    },
-    body: JSON.stringify({
-      model: GROQ_MODEL,
-      temperature: 0.2,
-      messages: [
-        { role: "system", content: SYSTEM_INSTRUCTIONS[direction] },
-        { role: "user", content: prompt },
-      ],
-    }),
-    signal: AbortSignal.timeout(3500),
-  });
+  const now = Date.now();
+  const healthyKeys = allKeys.filter((k) => (groqCooldownUntil.get(k) ?? 0) <= now);
+  const orderedKeys =
+    healthyKeys.length > 0
+      ? [...healthyKeys, ...allKeys.filter((k) => !healthyKeys.includes(k))]
+      : allKeys;
 
-  if (!res.ok) {
-    const errText = await res.text().catch(() => "");
-    throw new Error(`GROQ_ERROR_${res.status}: ${errText.slice(0, 200)}`);
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt < orderedKeys.length; attempt++) {
+    const activeKey = orderedKeys[attempt];
+    try {
+      const res = await fetch("https://api.groq.com/openai/v1/chat/completions", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${activeKey}`,
+        },
+        body: JSON.stringify({
+          model: GROQ_MODEL,
+          temperature: 0.2,
+          messages: [
+            { role: "system", content: SYSTEM_INSTRUCTIONS[direction] },
+            { role: "user", content: prompt },
+          ],
+        }),
+        signal: AbortSignal.timeout(3500),
+      });
+
+      if (!res.ok) {
+        const errText = await res.text().catch(() => "");
+        const err = new Error(`GROQ_ERROR_${res.status}: ${errText.slice(0, 200)}`);
+        if ([429, 401, 403, 503, 504].includes(res.status)) {
+          groqCooldownUntil.set(activeKey, Date.now() + KEY_COOLDOWN_MS);
+        }
+        throw err;
+      }
+
+      const data = (await res.json()) as {
+        choices?: Array<{ message?: { content?: string } }>;
+      };
+
+      groqCooldownUntil.delete(activeKey);
+      return cleanTranslationText(data.choices?.[0]?.message?.content ?? "");
+    } catch (err) {
+      lastError = err;
+      const canRetry = attempt < orderedKeys.length - 1 && isRetryableKeyError(err);
+      if (canRetry) {
+        groqCooldownUntil.set(activeKey, Date.now() + KEY_COOLDOWN_MS);
+        continue;
+      }
+      throw err;
+    }
   }
 
-  const data = (await res.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-
-  return cleanTranslationText(data.choices?.[0]?.message?.content ?? "");
+  throw lastError;
 }
 
 async function translateWithGemini(direction: TranslationDirection, prompt: string): Promise<string> {
@@ -332,8 +383,14 @@ export default async function handler(req: any, res: any) {
     let usedProvider: "gemini" | "groq" = "gemini";
 
     if (PRIMARY_PROVIDER === "groq") {
-      usedProvider = "groq";
-      translation = await translateWithGroq(direction, prompt);
+      try {
+        usedProvider = "groq";
+        translation = await translateWithGroq(direction, prompt);
+      } catch (groqErr) {
+        console.warn("[Tarjamah] Groq gagal/limit, pindah ke Gemini:", groqErr);
+        usedProvider = "gemini";
+        translation = await translateWithGemini(direction, prompt);
+      }
     } else {
       try {
         usedProvider = "gemini";
