@@ -23,6 +23,41 @@ function normalizePhone(raw: string): string {
   return digits;
 }
 
+async function saveHistoryToSupabase(payload: {
+  supabaseUrl?: string;
+  supabaseKey?: string;
+  phoneNumber: string;
+  mode: "voice" | "photo" | "text";
+  direction: TranslationDirection;
+  sourceText: string;
+  translatedText: string;
+}) {
+  if (!payload.supabaseUrl || !payload.supabaseKey || !payload.phoneNumber || !payload.translatedText) {
+    return;
+  }
+  try {
+    const cleanUrl = payload.supabaseUrl.trim().replace(/\/+$/, "");
+    await fetch(`${cleanUrl}/rest/v1/translation_history`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        apikey: payload.supabaseKey.trim(),
+        Authorization: `Bearer ${payload.supabaseKey.trim()}`,
+      },
+      body: JSON.stringify({
+        phone_number: payload.phoneNumber,
+        mode: payload.mode,
+        direction: payload.direction,
+        source_text: payload.sourceText,
+        translated_text: payload.translatedText,
+      }),
+      signal: AbortSignal.timeout(3000),
+    });
+  } catch (err) {
+    console.error("[Tarjamah] Gagal simpan riwayat:", err);
+  }
+}
+
 function getApiKeys(): string[] {
   const keys: string[] = [];
   const seen = new Set<string>();
@@ -249,6 +284,20 @@ export default async function handler(req: any, res: any) {
     );
 
     const translation = cleanTranslationText(response.text ?? "");
+
+    // Simpan otomatis ke riwayat Supabase
+    if (translation.length > 0) {
+      await saveHistoryToSupabase({
+        supabaseUrl,
+        supabaseKey,
+        phoneNumber: userPhone,
+        mode: "voice",
+        direction,
+        sourceText: cleanInput,
+        translatedText: translation,
+      });
+    }
+
     return res.status(200).json({
       empty: translation.length === 0,
       direction,
