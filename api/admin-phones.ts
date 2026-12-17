@@ -6,6 +6,29 @@ function normalizePhone(raw: string): string {
   return digits;
 }
 
+function getStartDateISO(period: string): string {
+  const now = new Date();
+  if (period === "day") {
+    const start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    return start.toISOString();
+  }
+  if (period === "week") {
+    const start = new Date(now);
+    start.setDate(now.getDate() - 6);
+    start.setHours(0, 0, 0, 0);
+    return start.toISOString();
+  }
+  if (period === "month") {
+    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+    return start.toISOString();
+  }
+  if (period === "year") {
+    const start = new Date(now.getFullYear(), 0, 1);
+    return start.toISOString();
+  }
+  return new Date(0).toISOString();
+}
+
 export default async function handler(req: any, res: any) {
   try {
     const adminPin = (process.env.ADMIN_PIN || "").trim();
@@ -43,6 +66,60 @@ export default async function handler(req: any, res: any) {
     };
 
     if (req.method === "GET") {
+      const action = String(req.query?.action || "");
+
+      // --- FITUR BARU: Ambil Rekap Traffic & Riwayat ---
+      if (action === "traffic") {
+        const period = String(req.query?.period || "day");
+        const startDate = getStartDateISO(period);
+
+        const response = await fetch(
+          `${supabaseUrl}/rest/v1/translation_history?select=id,phone_number,mode,direction,source_text,translated_text,created_at&created_at=gte.${encodeURIComponent(startDate)}&order=created_at.desc&limit=1000`,
+          { method: "GET", headers },
+        );
+
+        const text = await response.text();
+        if (!response.ok) {
+          return res.status(response.status).json({
+            ok: false,
+            error: `Supabase GET traffic error (${response.status}): ${text}`,
+          });
+        }
+
+        const rows = text ? JSON.parse(text) : [];
+        const modeCount = { voice: 0, photo: 0, text: 0 };
+        const userMap: Record<string, { phone: string; total: number; lastActive: string }> = {};
+
+        for (const item of rows) {
+          const m = String(item.mode || "text");
+          if (m === "voice" || m === "photo" || m === "text") {
+            modeCount[m]++;
+          }
+
+          const phone = String(item.phone_number || "unknown");
+          if (!userMap[phone]) {
+            userMap[phone] = {
+              phone,
+              total: 0,
+              lastActive: item.created_at,
+            };
+          }
+          userMap[phone].total++;
+        }
+
+        const topUsers = Object.values(userMap).sort((a, b) => b.total - a.total);
+
+        return res.status(200).json({
+          ok: true,
+          period,
+          totalAll: rows.length,
+          modeCount,
+          topUsers,
+          recentLogs: rows.slice(0, 30),
+        });
+      }
+
+      // --- FITUR LAMA: Ambil Daftar Nomor HP ---
       const response = await fetch(
         `${supabaseUrl}/rest/v1/allowed_phones?select=phone,customer_name,created_at&order=created_at.desc`,
         { method: "GET", headers },
