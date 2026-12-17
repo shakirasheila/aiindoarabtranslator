@@ -2,6 +2,7 @@ import { useState, useEffect, type FormEvent } from "react";
 import {
   Activity,
   ArrowLeft,
+  BarChart3,
   Camera,
   CheckCircle2,
   KeyRound,
@@ -22,7 +23,7 @@ interface BuyerRow {
   created_at?: string;
 }
 
-type TrafficPeriod = "day" | "week" | "month" | "year";
+type TrafficPeriod = "day" | "week" | "month" | "year" | "all";
 
 interface TrafficUser {
   phone: string;
@@ -40,6 +41,11 @@ interface TrafficLog {
   created_at: string;
 }
 
+interface ChartPoint {
+  label: string;
+  count: number;
+}
+
 interface TrafficData {
   totalAll: number;
   modeCount: {
@@ -47,6 +53,7 @@ interface TrafficData {
     photo: number;
     text: number;
   };
+  chartData: ChartPoint[];
   topUsers: TrafficUser[];
   recentLogs: TrafficLog[];
 }
@@ -56,6 +63,7 @@ const PERIOD_OPTIONS: { id: TrafficPeriod; label: string }[] = [
   { id: "week", label: "7 Hari" },
   { id: "month", label: "Bulan Ini" },
   { id: "year", label: "Tahun Ini" },
+  { id: "all", label: "Semua" },
 ];
 
 export function AdminPanel() {
@@ -122,6 +130,7 @@ export function AdminPanel() {
         ok?: boolean;
         totalAll?: number;
         modeCount?: { voice: number; photo: number; text: number };
+        chartData?: ChartPoint[];
         topUsers?: TrafficUser[];
         recentLogs?: TrafficLog[];
         error?: string;
@@ -132,6 +141,7 @@ export function AdminPanel() {
       setTraffic({
         totalAll: data.totalAll ?? 0,
         modeCount: data.modeCount ?? { voice: 0, photo: 0, text: 0 },
+        chartData: data.chartData ?? [],
         topUsers: data.topUsers ?? [],
         recentLogs: data.recentLogs ?? [],
       });
@@ -230,6 +240,11 @@ export function AdminPanel() {
 
   const activePeriodLabel =
     PERIOD_OPTIONS.find((p) => p.id === period)?.label ?? "Hari Ini";
+
+  const maxChartCount =
+    traffic && traffic.chartData.length > 0
+      ? Math.max(...traffic.chartData.map((d) => d.count), 1)
+      : 1;
 
   return (
     <div className="min-h-[100dvh] w-full bg-gradient-to-b from-[#E6F4EE] via-[#EFF7F3] to-[#E3F1EB] flex justify-center">
@@ -467,7 +482,7 @@ export function AdminPanel() {
               ) : (
                 <div className="space-y-4">
                   {/* Filter Waktu */}
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap gap-1.5">
                     {PERIOD_OPTIONS.map((opt) => (
                       <button
                         key={opt.id}
@@ -538,6 +553,49 @@ export function AdminPanel() {
                             </p>
                           </div>
                         </div>
+                      </div>
+
+                      {/* Diagram Batang Traffic */}
+                      <div className="rounded-2xl bg-white border border-emerald-100 shadow-xs p-4 space-y-3">
+                        <div className="flex items-center justify-between">
+                          <h2 className="text-sm font-bold text-emerald-950 flex items-center gap-1.5">
+                            <BarChart3 className="w-4 h-4 text-[#046C4E]" />
+                            <span>Grafik Penggunaan ({activePeriodLabel})</span>
+                          </h2>
+                        </div>
+
+                        {traffic.chartData.length === 0 ? (
+                          <p className="text-xs text-slate-500 py-6 text-center">
+                            Belum ada data grafik untuk periode ini.
+                          </p>
+                        ) : (
+                          <div className="flex items-end gap-2 h-40 pt-6 pb-1 overflow-x-auto">
+                            {traffic.chartData.map((point) => {
+                              const heightPercent = Math.max(
+                                Math.round((point.count / maxChartCount) * 100),
+                                8,
+                              );
+                              return (
+                                <div
+                                  key={point.label}
+                                  className="flex flex-col items-center justify-end h-full min-w-[36px] flex-1"
+                                >
+                                  <span className="text-[10px] font-bold text-emerald-900 mb-1">
+                                    {point.count}
+                                  </span>
+                                  <div
+                                    className="w-full max-w-[28px] rounded-t-lg bg-gradient-to-t from-[#046C4E] to-[#0E9F6E] transition-all duration-300"
+                                    style={{ height: `${heightPercent}%` }}
+                                    title={`${point.label}: ${point.count}x`}
+                                  />
+                                  <span className="text-[10px] text-slate-500 mt-1.5 whitespace-nowrap">
+                                    {point.label}
+                                  </span>
+                                </div>
+                              );
+                            })}
+                          </div>
+                        )}
                       </div>
 
                       {/* Rekap User Paling Aktif */}
