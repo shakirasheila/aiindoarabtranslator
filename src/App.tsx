@@ -3,6 +3,11 @@ import {
   AlertCircle,
   BookOpen,
   Camera,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  History,
   Loader2,
   Mic,
   Sparkles,
@@ -20,6 +25,7 @@ import { compressImageFile } from "./utils/imageCompressor";
 import { speakTranslation, unlockSpeechSynthesis } from "./audio/speechTts";
 
 const STORAGE_KEY = "tarjamah_buyer_phone";
+const HISTORY_PER_PAGE = 10;
 
 interface PhotoTarjimItem {
   id: string;
@@ -29,6 +35,15 @@ interface PhotoTarjimItem {
   translation: string;
   context: string;
   timestamp: number;
+}
+
+interface CloudHistoryItem {
+  id: string;
+  mode: "voice" | "photo" | "text" | string;
+  direction: string;
+  source_text: string;
+  translated_text: string;
+  created_at: string;
 }
 
 export default function App() {
@@ -81,11 +96,77 @@ function TranslatorWorkspace() {
   const [photoError, setPhotoError] = useState<string | null>(null);
   const [speakingPhotoId, setSpeakingPhotoId] = useState<string | null>(null);
 
+  // State khusus Modal Riwayat Cloud + Pagination
+  const [isHistoryOpen, setIsHistoryOpen] = useState(false);
+  const [cloudHistory, setCloudHistory] = useState<CloudHistoryItem[]>([]);
+  const [historyLoading, setHistoryLoading] = useState(false);
+  const [historyError, setHistoryError] = useState<string | null>(null);
+  const [historyFilter, setHistoryFilter] = useState<"all" | "voice" | "photo">("all");
+  const [historyPage, setHistoryPage] = useState(1);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+
   const chatEndRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     chatEndRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, photoItems, isTranslatingPhoto]);
+
+  const fetchCloudHistory = async () => {
+    setHistoryLoading(true);
+    setHistoryError(null);
+    try {
+      const buyerPhone =
+        typeof window !== "undefined"
+          ? localStorage.getItem(STORAGE_KEY) || ""
+          : "";
+      const res = await fetch("/api/history", {
+        method: "GET",
+        headers: { "x-user-phone": buyerPhone },
+      });
+      const data = (await res.json()) as {
+        ok?: boolean;
+        history?: CloudHistoryItem[];
+        error?: string;
+      };
+      if (!res.ok || !data.ok) {
+        throw new Error(data.error || "Gagal memuat riwayat.");
+      }
+      setCloudHistory(data.history ?? []);
+      setHistoryPage(1);
+    } catch (err) {
+      setHistoryError(
+        err instanceof Error ? err.message : "Gagal memuat riwayat.",
+      );
+    } finally {
+      setHistoryLoading(false);
+    }
+  };
+
+  const handleOpenHistory = () => {
+    setIsHistoryOpen(true);
+    void fetchCloudHistory();
+  };
+
+  const handleCopyText = async (id: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedId(id);
+      setTimeout(() => setCopiedId((curr) => (curr === id ? null : curr)), 1800);
+    } catch {
+      // Abaikan jika browser menolak akses clipboard
+    }
+  };
+
+  const handleSpeakHistoryItem = (item: CloudHistoryItem) => {
+    const isArOutput = item.direction === "id-to-ar";
+    const textToSpeak = isArOutput ? item.translated_text : item.source_text;
+    if (!textToSpeak) return;
+    unlockSpeechSynthesis();
+    speakTranslation(textToSpeak, "ar-SA", {
+      onStart: () => setSpeakingPhotoId(item.id),
+      onEnd: () => setSpeakingPhotoId((curr) => (curr === item.id ? null : curr)),
+    });
+  };
 
   const handleSelectPhotoFile = async (file: File) => {
     setPhotoError(null);
@@ -180,6 +261,24 @@ function TranslatorWorkspace() {
 
   const hasAnyContent =
     messages.length > 0 || photoItems.length > 0 || isTranslatingPhoto;
+
+  // Filter & Pagination untuk Riwayat Cloud
+  const filteredHistory = cloudHistory.filter((item) => {
+    if (historyFilter === "all") return true;
+    if (historyFilter === "photo") return item.mode === "photo";
+    return item.mode !== "photo";
+  });
+
+  const totalPages = Math.max(
+    1,
+    Math.ceil(filteredHistory.length / HISTORY_PER_PAGE),
+  );
+  const safePage = Math.min(historyPage, totalPages);
+  const startIndex = (safePage - 1) * HISTORY_PER_PAGE;
+  const paginatedHistory = filteredHistory.slice(
+    startIndex,
+    startIndex + HISTORY_PER_PAGE,
+  );
 
   return (
     <div className="min-h-[100dvh] w-full bg-gradient-to-b from-[#E6F4EE] via-[#EFF7F3] to-[#E3F1EB] flex justify-center">
@@ -395,8 +494,17 @@ function TranslatorWorkspace() {
           )}
         </main>
 
-        {/* Tombol Terpisah Khusus Foto Tarjim (Ikut terkunci saat status warming/offline) */}
-        <div className="px-4 pb-2 flex justify-end pointer-events-none">
+        {/* Tombol Terpisah: Riwayat & Foto Tarjim */}
+        <div className="px-4 pb-2 flex items-center justify-between gap-2 pointer-events-none">
+          <button
+            type="button"
+            onClick={handleOpenHistory}
+            className="pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-full bg-white hover:bg-emerald-50 text-emerald-900 font-bold text-xs shadow-md shadow-emerald-900/10 border border-emerald-200 active:scale-95 transition"
+          >
+            <History className="w-4 h-4 text-[#046C4E]" />
+            <span>Riwayat</span>
+          </button>
+
           <button
             type="button"
             disabled={
@@ -466,6 +574,218 @@ function TranslatorWorkspace() {
           onClose={() => setIsPhotoModalOpen(false)}
           onSelectFile={handleSelectPhotoFile}
         />
+
+        {/* Modal Riwayat Terjemahan User (Pagination 1, 2, 3...) */}
+        {isHistoryOpen && (
+          <div className="fixed inset-0 z-50 bg-emerald-950/50 backdrop-blur-[2px] flex items-end sm:items-center justify-center">
+            <div className="w-full max-w-[480px] h-[85dvh] sm:h-[80dvh] bg-[#FAFDFB] rounded-t-3xl sm:rounded-3xl shadow-2xl flex flex-col overflow-hidden border border-emerald-200/80">
+              {/* Header Modal */}
+              <div className="px-4 py-3.5 bg-gradient-to-r from-[#046C4E] to-[#0E9F6E] text-white flex items-center justify-between shrink-0">
+                <div className="flex items-center gap-2">
+                  <History className="w-5 h-5" />
+                  <div>
+                    <h2 className="text-sm font-bold leading-tight">
+                      Riwayat Terjemahan Saya
+                    </h2>
+                    <p className="text-[11px] text-emerald-100/90">
+                      {filteredHistory.length} tersimpan
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsHistoryOpen(false)}
+                  aria-label="Tutup riwayat"
+                  className="p-1.5 rounded-lg bg-white/15 hover:bg-white/25 transition"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              {/* Filter Tab */}
+              <div className="px-4 pt-3 pb-2 flex gap-2 border-b border-emerald-100 bg-white shrink-0">
+                {(
+                  [
+                    { id: "all", label: "Semua" },
+                    { id: "voice", label: "Suara" },
+                    { id: "photo", label: "Foto" },
+                  ] as const
+                ).map((tab) => (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setHistoryFilter(tab.id);
+                      setHistoryPage(1);
+                    }}
+                    className={`px-3 py-1 rounded-full text-xs font-semibold border transition ${
+                      historyFilter === tab.id
+                        ? "bg-[#046C4E] text-white border-[#046C4E]"
+                        : "bg-emerald-50/50 text-emerald-900 border-emerald-200"
+                    }`}
+                  >
+                    {tab.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Daftar Riwayat */}
+              <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5">
+                {historyLoading ? (
+                  <div className="py-12 flex flex-col items-center justify-center gap-2 text-emerald-700">
+                    <Loader2 className="w-6 h-6 animate-spin" />
+                    <p className="text-xs font-medium">Memuat riwayat...</p>
+                  </div>
+                ) : historyError ? (
+                  <div className="p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-800 text-xs text-center">
+                    {historyError}
+                  </div>
+                ) : paginatedHistory.length === 0 ? (
+                  <div className="py-12 text-center text-xs text-slate-500">
+                    Belum ada riwayat terjemahan pada kategori ini.
+                  </div>
+                ) : (
+                  paginatedHistory.map((item) => {
+                    const isArOutput = item.direction === "id-to-ar";
+                    return (
+                      <div
+                        key={item.id}
+                        className="rounded-2xl bg-white border border-emerald-100 p-3 shadow-2xs space-y-2"
+                      >
+                        <div className="flex items-center justify-between text-[10.5px] text-slate-500">
+                          <span
+                            className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-bold ${
+                              item.mode === "photo"
+                                ? "bg-amber-100 text-amber-900"
+                                : "bg-emerald-100 text-emerald-800"
+                            }`}
+                          >
+                            {item.mode === "photo" ? (
+                              <>
+                                <Camera className="w-3 h-3" /> Foto
+                              </>
+                            ) : (
+                              <>
+                                <Mic className="w-3 h-3" /> Suara
+                              </>
+                            )}
+                          </span>
+                          <span>
+                            {new Date(item.created_at).toLocaleString("id-ID", {
+                              day: "2-digit",
+                              month: "short",
+                              hour: "2-digit",
+                              minute: "2-digit",
+                            })}
+                          </span>
+                        </div>
+
+                        <p
+                          dir={!isArOutput ? "rtl" : "ltr"}
+                          className={`text-xs text-slate-600 leading-relaxed ${
+                            !isArOutput ? "font-arabic text-base text-right" : ""
+                          }`}
+                        >
+                          {item.source_text}
+                        </p>
+
+                        <p
+                          dir={isArOutput ? "rtl" : "ltr"}
+                          className={`text-sm font-bold text-[#046C4E] leading-snug ${
+                            isArOutput ? "font-arabic text-lg text-right" : ""
+                          }`}
+                        >
+                          {item.translated_text}
+                        </p>
+
+                        <div className="pt-1.5 border-t border-slate-100 flex items-center justify-end gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSpeakHistoryItem(item)}
+                            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold border transition ${
+                              speakingPhotoId === item.id
+                                ? "bg-emerald-600 text-white border-emerald-600"
+                                : "bg-emerald-50 text-emerald-800 border-emerald-200 hover:bg-emerald-100"
+                            }`}
+                          >
+                            <Volume2 className="w-3.5 h-3.5" />
+                            <span>Putar</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void handleCopyText(
+                                item.id,
+                                `${item.source_text}\n${item.translated_text}`,
+                              )
+                            }
+                            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-semibold bg-slate-50 text-slate-700 border border-slate-200 hover:bg-slate-100 transition"
+                          >
+                            {copiedId === item.id ? (
+                              <>
+                                <Check className="w-3.5 h-3.5 text-emerald-600" />
+                                <span className="text-emerald-700">Disalin</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3.5 h-3.5" />
+                                <span>Salin</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })
+                )}
+              </div>
+
+              {/* Footer Pagination (1, 2, 3...) */}
+              {!historyLoading && totalPages > 1 && (
+                <div className="px-4 py-3 bg-white border-t border-emerald-100 flex items-center justify-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={safePage <= 1}
+                    onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+                    aria-label="Halaman sebelumnya"
+                    className="w-8 h-8 rounded-lg border border-emerald-200 flex items-center justify-center text-emerald-900 disabled:opacity-40 hover:bg-emerald-50"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+
+                  {Array.from({ length: totalPages }, (_, idx) => idx + 1).map(
+                    (pageNum) => (
+                      <button
+                        key={pageNum}
+                        type="button"
+                        onClick={() => setHistoryPage(pageNum)}
+                        className={`w-8 h-8 rounded-lg text-xs font-bold border transition ${
+                          safePage === pageNum
+                            ? "bg-[#046C4E] text-white border-[#046C4E]"
+                            : "bg-white text-emerald-900 border-emerald-200 hover:bg-emerald-50"
+                        }`}
+                      >
+                        {pageNum}
+                      </button>
+                    ),
+                  )}
+
+                  <button
+                    type="button"
+                    disabled={safePage >= totalPages}
+                    onClick={() =>
+                      setHistoryPage((p) => Math.min(totalPages, p + 1))
+                    }
+                    aria-label="Halaman berikutnya"
+                    className="w-8 h-8 rounded-lg border border-emerald-200 flex items-center justify-center text-emerald-900 disabled:opacity-40 hover:bg-emerald-50"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              )}
+            </div>
+          </div>
+        )}
       </div>
     </div>
   );
