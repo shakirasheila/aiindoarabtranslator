@@ -291,6 +291,18 @@ function TranslatorWorkspace() {
           onClearHistory={handleClearAll}
         />
 
+        {/* Bar Tombol Riwayat di Atas (tepat di bawah indikator siap) */}
+        <div className="px-4 py-2 bg-white/90 border-b border-emerald-100/80 flex items-center justify-end shrink-0">
+          <button
+            type="button"
+            onClick={handleOpenHistory}
+            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-[#046C4E] font-bold text-xs border border-emerald-200/80 active:scale-95 transition"
+          >
+            <History className="w-3.5 h-3.5" />
+            <span>Riwayat Terjemahan</span>
+          </button>
+        </div>
+
         {/* Scrollable Chat & Photo History Area */}
         <main
           className="flex-1 overflow-y-auto overscroll-contain px-4 py-4"
@@ -494,17 +506,8 @@ function TranslatorWorkspace() {
           )}
         </main>
 
-        {/* Tombol Terpisah: Riwayat & Foto Tarjim */}
-        <div className="px-4 pb-2 flex items-center justify-between gap-2 pointer-events-none">
-          <button
-            type="button"
-            onClick={handleOpenHistory}
-            className="pointer-events-auto inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-full bg-white hover:bg-emerald-50 text-emerald-900 font-bold text-xs shadow-md shadow-emerald-900/10 border border-emerald-200 active:scale-95 transition"
-          >
-            <History className="w-4 h-4 text-[#046C4E]" />
-            <span>Riwayat</span>
-          </button>
-
+        {/* Tombol Terpisah Khusus Foto Tarjim */}
+        <div className="px-4 pb-2 flex justify-end pointer-events-none">
           <button
             type="button"
             disabled={
