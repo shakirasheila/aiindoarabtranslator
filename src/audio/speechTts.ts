@@ -4,6 +4,30 @@ let unlocked = false;
 let activeUtterance: SpeechSynthesisUtterance | null = null;
 let cachedVoices: SpeechSynthesisVoice[] = [];
 
+const MALE_VOICE_HINTS = [
+  "male",
+  "man",
+  "ardi",
+  "andika",
+  "hamed",
+  "naayf",
+  "tarik",
+  "maged",
+  "majed",
+  "shakir",
+  "hamdan",
+  "fahd",
+  "fahed",
+  "omar",
+  "karim",
+  "youssef",
+];
+
+function isLikelyMaleVoice(voice: SpeechSynthesisVoice): boolean {
+  const nameLower = voice.name.toLowerCase();
+  return MALE_VOICE_HINTS.some((hint) => nameLower.includes(hint));
+}
+
 function refreshVoices(): SpeechSynthesisVoice[] {
   if (typeof window === "undefined" || !("speechSynthesis" in window)) {
     return [];
@@ -29,18 +53,31 @@ function pickBestVoice(lang: SpeechLang): SpeechSynthesisVoice | null {
   const targetLower = lang.toLowerCase();
   const prefix = targetLower.split("-")[0];
 
-  // 1. Exact locale match (e.g. ar-SA or id-ID), preferring local/high-quality voices
   const exactMatches = voices.filter(
     (v) => v.lang.toLowerCase().replace("_", "-") === targetLower,
   );
+  const prefixMatches = voices.filter((v) =>
+    v.lang.toLowerCase().replace("_", "-").startsWith(prefix),
+  );
+
+  // 1. Exact locale + male voice (prioritize localService)
+  const exactMale = exactMatches.filter(isLikelyMaleVoice);
+  if (exactMale.length > 0) {
+    return exactMale.find((v) => v.localService) ?? exactMale[0];
+  }
+
+  // 2. Language family + male voice (e.g. ar-EG, ar-AE, ar-BH, id)
+  const prefixMale = prefixMatches.filter(isLikelyMaleVoice);
+  if (prefixMale.length > 0) {
+    return prefixMale.find((v) => v.localService) ?? prefixMale[0];
+  }
+
+  // 3. Fallback: exact locale match, preferring local/high-quality voices
   if (exactMatches.length > 0) {
     return exactMatches.find((v) => v.localService) ?? exactMatches[0];
   }
 
-  // 2. Language family fallback (e.g. ar-EG, ar-AE, ar, id)
-  const prefixMatches = voices.filter((v) =>
-    v.lang.toLowerCase().replace("_", "-").startsWith(prefix),
-  );
+  // 4. Fallback: language family match
   if (prefixMatches.length > 0) {
     return prefixMatches.find((v) => v.localService) ?? prefixMatches[0];
   }
@@ -122,12 +159,15 @@ export function speakTranslation(
   const utterance = new SpeechSynthesisUtterance(text.trim());
   utterance.lang = lang;
   utterance.rate = lang === "ar-SA" ? 0.94 : 1.0;
-  utterance.pitch = 1.0;
   utterance.volume = 1.0;
 
   const voice = pickBestVoice(lang);
   if (voice) {
     utterance.voice = voice;
+    // Slightly lower pitch for a deeper/warmer tone; drop a bit more if fallback isn't explicitly male
+    utterance.pitch = isLikelyMaleVoice(voice) ? 0.92 : 0.85;
+  } else {
+    utterance.pitch = 0.85;
   }
 
   // Keep strong reference to prevent mobile Safari/Chrome GC from dropping onend
