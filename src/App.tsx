@@ -316,14 +316,8 @@ function TranslatorWorkspace() {
           }}
         >
           {!hasAnyContent ? (
-            /* Welcome Card - Proporsional & Pas 1 Layar */
+            /* Welcome Card - Bersih tanpa logo dobel */
             <div className="w-full max-w-[380px] rounded-3xl bg-white/95 backdrop-blur-xs border border-emerald-100 shadow-[0_8px_28px_rgba(4,108,78,0.06)] px-5 py-6 text-center">
-              <img
-                src="/logo-aiiat.png"
-                alt="Logo Penerjemah Indonesia Arab"
-                className="mx-auto w-16 h-16 rounded-full object-cover shadow-md border-2 border-emerald-100 mb-3"
-              />
-
               <span className="inline-block px-3 py-0.5 rounded-full bg-emerald-50 border border-emerald-200/70 text-[11px] font-semibold text-emerald-800 tracking-wide mb-2">
                 Sahabat Komunikasi Jamaah
               </span>
