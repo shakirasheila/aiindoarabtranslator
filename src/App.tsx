@@ -10,7 +10,6 @@ import {
   History,
   Loader2,
   Mic,
-  Sparkles,
   Volume2,
   X,
 } from "lucide-react";
@@ -292,11 +291,11 @@ function TranslatorWorkspace() {
         />
 
         {/* Bar Tombol Riwayat di Atas (tepat di bawah indikator siap) */}
-        <div className="px-4 py-2 bg-white/90 border-b border-emerald-100/80 flex items-center justify-end shrink-0">
+        <div className="px-4 py-1.5 bg-white/90 border-b border-emerald-100/80 flex items-center justify-end shrink-0">
           <button
             type="button"
             onClick={handleOpenHistory}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-emerald-50 hover:bg-emerald-100 text-[#046C4E] font-bold text-xs border border-emerald-200/80 active:scale-95 transition"
+            className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-emerald-50 hover:bg-emerald-100 text-[#046C4E] font-bold text-xs border border-emerald-200/80 active:scale-95 transition"
           >
             <History className="w-3.5 h-3.5" />
             <span>Riwayat Terjemahan</span>
@@ -305,7 +304,11 @@ function TranslatorWorkspace() {
 
         {/* Scrollable Chat & Photo History Area */}
         <main
-          className="flex-1 overflow-y-auto overscroll-contain px-4 py-4"
+          className={`flex-1 px-4 ${
+            !hasAnyContent
+              ? "overflow-hidden flex items-center justify-center py-2"
+              : "overflow-y-auto overscroll-contain py-4"
+          }`}
           style={{
             backgroundImage:
               "radial-gradient(rgba(5, 122, 85, 0.08) 1px, transparent 1px)",
@@ -313,81 +316,66 @@ function TranslatorWorkspace() {
           }}
         >
           {!hasAnyContent ? (
-            <div className="h-full flex flex-col items-center justify-center text-center px-2 py-4">
-              {/* Welcome Card */}
-              <div className="w-full max-w-[360px] rounded-3xl bg-white/95 backdrop-blur-xs border border-emerald-100 shadow-[0_8px_28px_rgba(4,108,78,0.06)] px-5 py-6">
-                <div className="relative mx-auto w-14 h-14 rounded-2xl bg-gradient-to-br from-[#046C4E] to-[#0E9F6E] shadow-md shadow-emerald-700/20 flex items-center justify-center text-white mb-4">
-                  <Mic className="w-6 h-6" aria-hidden="true" />
-                  <span className="absolute -top-1.5 -right-1.5 w-5 h-5 rounded-full bg-amber-400 text-emerald-950 flex items-center justify-center shadow-xs">
-                    <Sparkles className="w-3 h-3" aria-hidden="true" />
-                  </span>
-                </div>
+            /* Welcome Card - Ringkas & Pas 1 Layar tanpa scroll */
+            <div className="w-full max-w-[360px] rounded-3xl bg-white/95 backdrop-blur-xs border border-emerald-100 shadow-[0_8px_28px_rgba(4,108,78,0.06)] px-4 py-4 text-center">
+              <img
+                src="/logo-aiiat.png"
+                alt="Logo Penerjemah Indonesia Arab"
+                className="mx-auto w-12 h-12 rounded-full object-cover shadow-md border border-emerald-100 mb-2"
+              />
 
-                <span className="inline-block px-3 py-0.5 rounded-full bg-emerald-50 border border-emerald-200/70 text-[11px] font-semibold text-emerald-800 tracking-wide mb-2">
-                  Sahabat Komunikasi Jamaah
-                </span>
+              <span className="inline-block px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200/70 text-[10.5px] font-semibold text-emerald-800 tracking-wide mb-1.5">
+                Sahabat Komunikasi Jamaah
+              </span>
 
-                <h2 className="text-[19px] font-bold tracking-tight text-emerald-950 text-balance">
-                  Penerjemah Suara &amp; Foto Umroh
-                </h2>
+              <h2 className="text-[17px] font-bold tracking-tight text-emerald-950 text-balance">
+                Penerjemah Indonesia ⇔ Arab
+              </h2>
 
-                <p className="mt-2 text-[13px] leading-relaxed text-slate-600">
-                  Ketuk tombol suara di bawah untuk percakapan langsung, atau
-                  ketuk tombol <strong className="text-emerald-800">Foto Tarjim</strong> untuk
-                  membaca rambu &amp; tulisan Arab.
-                </p>
+              <p className="mt-1 text-[12px] leading-snug text-slate-600">
+                Ketuk tombol suara di bawah untuk bicara langsung, atau{" "}
+                <strong className="text-emerald-800">Foto Tarjim</strong> untuk
+                membaca tulisan Arab.
+              </p>
 
-                <div className="mt-3.5 px-3.5 py-2.5 rounded-2xl bg-emerald-50/75 border border-emerald-100">
-                  <p
-                    dir="rtl"
-                    className="font-arabic text-[15.5px] leading-relaxed text-emerald-900"
-                  >
-                    اضغط على أحد الزرين أدناه للبدء بالتحدث بحرية، أو استخدم
-                    زر تصوير النصوص لترجمة اللوحات الإرشادية.
+              <div className="mt-3 pt-2.5 border-t border-emerald-100/90 space-y-2 text-left">
+                <div className="flex items-start gap-2">
+                  <span
+                    className="mt-1.5 w-2 h-2 rounded-full bg-emerald-600 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <p className="text-[11.5px] leading-snug text-slate-600">
+                    <span className="font-semibold text-emerald-800">
+                      Hijau (ID → AR):
+                    </span>{" "}
+                    Terjemahkan ucapan Indonesia ke suara Arab.
                   </p>
                 </div>
 
-                <div className="mt-4 pt-4 border-t border-emerald-100/90 space-y-2.5 text-left">
-                  <div className="flex items-start gap-2.5">
-                    <span
-                      className="mt-1 w-2 h-2 rounded-full bg-emerald-600 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <p className="text-xs leading-relaxed text-slate-600">
-                      <span className="font-semibold text-emerald-800">
-                        Tombol Hijau (Indonesia → Arab):
-                      </span>{" "}
-                      Mendengar Bahasa Indonesia lalu membacakannya ke Bahasa Arab.
-                    </p>
-                  </div>
+                <div className="flex items-start gap-2">
+                  <span
+                    className="mt-1.5 w-2 h-2 rounded-full bg-teal-600 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <p className="text-[11.5px] leading-snug text-slate-600">
+                    <span className="font-semibold text-teal-800">
+                      Teal (AR → ID):
+                    </span>{" "}
+                    Terjemahkan Fushah / Amiyah ke Indonesia.
+                  </p>
+                </div>
 
-                  <div className="flex items-start gap-2.5">
-                    <span
-                      className="mt-1 w-2 h-2 rounded-full bg-teal-600 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <p className="text-xs leading-relaxed text-slate-600">
-                      <span className="font-semibold text-teal-800">
-                        Tombol Kedua (Arab → Indonesia):
-                      </span>{" "}
-                      Mendengar Bahasa Arab Fushah maupun Amiyah sehari-hari lalu
-                      menerjemahkan ke Bahasa Indonesia.
-                    </p>
-                  </div>
-
-                  <div className="flex items-start gap-2.5">
-                    <span
-                      className="mt-1 w-2 h-2 rounded-full bg-amber-500 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <p className="text-xs leading-relaxed text-slate-600">
-                      <span className="font-semibold text-amber-800">
-                        Tombol Foto Tarjim (Kamera):
-                      </span>{" "}
-                      Foto rambu jalan, kaligrafi, atau menu Arab untuk melihat
-                      harakat, cara baca, arti, dan konteksnya.
-                    </p>
-                  </div>
+                <div className="flex items-start gap-2">
+                  <span
+                    className="mt-1.5 w-2 h-2 rounded-full bg-amber-500 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <p className="text-[11.5px] leading-snug text-slate-600">
+                    <span className="font-semibold text-amber-800">
+                      Foto Tarjim:
+                    </span>{" "}
+                    Foto rambu atau menu untuk harakat, cara baca &amp; arti.
+                  </p>
                 </div>
               </div>
             </div>
