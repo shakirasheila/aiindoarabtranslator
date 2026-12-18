@@ -1,4 +1,4 @@
-import { Languages, Loader2, Trash2, Volume2, WifiOff } from "lucide-react";
+import { Loader2, Trash2, Volume2, WifiOff } from "lucide-react";
 import type { TranslatorStatus } from "../types/translator";
 
 interface HeaderBarProps {
@@ -23,20 +23,19 @@ export function HeaderBar({
 }: HeaderBarProps) {
   return (
     <header className="shrink-0 h-16 px-4 bg-gradient-to-r from-[#046C4E] via-[#057A55] to-[#0E9F6E] text-white shadow-md shadow-emerald-950/15 border-b border-emerald-400/30 flex items-center justify-between gap-2 z-20">
-      {/* Brand Title & Islamic Nuance Badge */}
+      {/* Brand Logo & Title */}
       <div className="flex items-center gap-2.5 min-w-0">
-        <div
-          className="w-9 h-9 rounded-xl bg-white/15 border border-white/25 backdrop-blur-sm flex items-center justify-center shrink-0 shadow-inner"
-          aria-hidden="true"
-        >
-          <Languages className="w-5 h-5 text-white" />
-        </div>
+        <img
+          src="/logo-aiiat.png"
+          alt="Logo AI Indoarab Translator"
+          className="w-10 h-10 rounded-full object-cover shrink-0 border border-white/40 shadow-sm bg-white"
+        />
         <div className="min-w-0">
           <h1 className="text-[15.5px] sm:text-[17px] font-bold tracking-tight text-white leading-tight truncate">
             AI Indoarab Translator
           </h1>
           <p className="text-[11px] font-medium text-emerald-100/90 tracking-wide truncate">
-            Indonesia ↔ العربية • Umroh & Haji
+            Indonesia ⇔ العربية • Umroh &amp; Haji
           </p>
         </div>
       </div>
