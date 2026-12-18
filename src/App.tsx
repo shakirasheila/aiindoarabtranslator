@@ -157,11 +157,13 @@ function TranslatorWorkspace() {
   };
 
   const handleSpeakHistoryItem = (item: CloudHistoryItem) => {
+    const isPhoto = item.mode === "photo";
     const isArOutput = item.direction === "id-to-ar";
-    const textToSpeak = isArOutput ? item.translated_text : item.source_text;
+    const textToSpeak = isPhoto ? item.source_text : item.translated_text;
+    const langToSpeak = isPhoto || isArOutput ? "ar-SA" : "id-ID";
     if (!textToSpeak) return;
     unlockSpeechSynthesis();
-    speakTranslation(textToSpeak, "ar-SA", {
+    speakTranslation(textToSpeak, langToSpeak, {
       onStart: () => setSpeakingPhotoId(item.id),
       onEnd: () => setSpeakingPhotoId((curr) => (curr === item.id ? null : curr)),
     });
